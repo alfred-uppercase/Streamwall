@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   AlertTriangle,
   ArrowDown,
@@ -365,52 +366,61 @@ export function AdminUsersTab({
             />
           </div>
 
-          <select
-            aria-label="Filtrer par abonnement"
+          <ThemedSelect
+            ariaLabel="Filtrer par abonnement"
+            size="sm"
+            surface="background"
             value={tierFilter}
-            onChange={(e) => setTierFilter(e.target.value as 'all' | 'pro' | 'free')}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none"
-          >
-            <option value="all">Tous les abonnements</option>
-            <option value="pro">Pro uniquement</option>
-            <option value="free">Gratuit (Basic)</option>
-          </select>
+            onChange={(val) => setTierFilter(val as 'all' | 'pro' | 'free')}
+            options={[
+              { value: 'all', label: 'Tous les abonnements' },
+              { value: 'pro', label: 'Pro uniquement' },
+              { value: 'free', label: 'Gratuit (Basic)' },
+            ]}
+          />
 
-          <select
-            aria-label="Filtrer par statut"
+          <ThemedSelect
+            ariaLabel="Filtrer par statut"
+            size="sm"
+            surface="background"
             value={statusFilter}
-            onChange={(e) =>
-              setStatusFilter(e.target.value as 'all' | 'active' | 'banned')
+            onChange={(val) =>
+              setStatusFilter(val as 'all' | 'active' | 'banned')
             }
-            className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none"
-          >
-            <option value="all">Tous les statuts</option>
-            <option value="active">Actifs (en ligne)</option>
-            <option value="banned">Bannis uniquement</option>
-          </select>
+            options={[
+              { value: 'all', label: 'Tous les statuts' },
+              { value: 'active', label: 'Actifs (en ligne)' },
+              { value: 'banned', label: 'Bannis uniquement' },
+            ]}
+          />
 
-          <select
-            aria-label="Filtrer par rôle"
+          <ThemedSelect
+            ariaLabel="Filtrer par rôle"
+            size="sm"
+            surface="background"
             value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value as 'all' | 'admin' | 'member')}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none"
-          >
-            <option value="all">Tous les rôles</option>
-            <option value="admin">Admins</option>
-            <option value="member">Membres</option>
-          </select>
+            onChange={(val) => setRoleFilter(val as 'all' | 'admin' | 'member')}
+            options={[
+              { value: 'all', label: 'Tous les rôles' },
+              { value: 'admin', label: 'Admins' },
+              { value: 'member', label: 'Membres' },
+            ]}
+          />
 
-          <select
-            aria-label="Nombre d'utilisateurs par page"
+          <ThemedSelect
+            ariaLabel="Nombre d'utilisateurs par page"
+            size="sm"
+            surface="background"
+            tabular
             value={pageSize}
-            onChange={(e) => setPageSize(Number(e.target.value) || 20)}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground tabular-nums focus:border-primary focus:outline-none"
-          >
-            <option value={10}>10 / page</option>
-            <option value={20}>20 / page</option>
-            <option value={50}>50 / page</option>
-            <option value={100}>100 / page</option>
-          </select>
+            onChange={(val) => setPageSize(Number(val) || 20)}
+            options={[
+              { value: 10, label: '10 / page' },
+              { value: 20, label: '20 / page' },
+              { value: 50, label: '50 / page' },
+              { value: 100, label: '100 / page' },
+            ]}
+          />
 
           {hasFilters && (
             <button
@@ -916,32 +926,32 @@ export function AdminUsersTab({
               )}
 
               <div className="grid gap-3 sm:grid-cols-3">
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1 block text-muted-foreground">Offre</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Offre"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={assignPlanId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
+                    onChange={(nextId) => {
                       setAssignPlanId(nextId);
                       const found = availablePlans.find((p) => p.id === nextId);
                       if (found) setAssignDays(String(found.durationDays));
                     }}
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    {(availablePlans.length > 0
+                    options={(availablePlans.length > 0
                       ? availablePlans
                       : [
                           { id: 'pro', name: 'Pro Mensuel' },
                           { id: 'pro_yearly', name: 'Pro Annuel' },
                           { id: 'free', name: 'Gratuit (Basic)' },
                         ]
-                    ).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    ).map((p) => ({
+                      value: p.id,
+                      label: p.name,
+                    }))}
+                  />
+                </div>
 
                 <label className="block text-xs">
                   <span className="mb-1 block text-muted-foreground">

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   CalendarClock,
   Eye,
@@ -667,24 +668,22 @@ export function AdminPopupsTab() {
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1.5 block font-medium text-foreground">Déclencheur</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Déclencheur"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={draft.triggerType}
-                    onChange={(e) =>
-                      setDraft({ ...draft, triggerType: e.target.value as PopupTriggerType })
+                    onChange={(val) =>
+                      setDraft({ ...draft, triggerType: val as PopupTriggerType })
                     }
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    {(Object.entries(TRIGGER_LABELS) as [PopupTriggerType, string][]).map(
-                      ([k, label]) => (
-                        <option key={k} value={k}>
-                          {label}
-                        </option>
-                      )
+                    options={(Object.entries(TRIGGER_LABELS) as [PopupTriggerType, string][]).map(
+                      ([k, label]) => ({ value: k, label })
                     )}
-                  </select>
-                </label>
+                  />
+                </div>
 
                 {(draft.triggerType === 'after_delay' || draft.triggerType === 'on_player_open') && (
                   <label className="block text-xs">
@@ -736,24 +735,22 @@ export function AdminPopupsTab() {
               </div>
 
               <div className="grid gap-4 sm:grid-cols-3">
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1.5 block font-medium text-foreground">Fréquence d’affichage</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Fréquence d’affichage"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={draft.frequency}
-                    onChange={(e) =>
-                      setDraft({ ...draft, frequency: e.target.value as PopupFrequency })
+                    onChange={(val) =>
+                      setDraft({ ...draft, frequency: val as PopupFrequency })
                     }
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    {(Object.entries(FREQUENCY_LABELS) as [PopupFrequency, string][]).map(
-                      ([k, label]) => (
-                        <option key={k} value={k}>
-                          {label}
-                        </option>
-                      )
+                    options={(Object.entries(FREQUENCY_LABELS) as [PopupFrequency, string][]).map(
+                      ([k, label]) => ({ value: k, label })
                     )}
-                  </select>
-                </label>
+                  />
+                </div>
 
                 {draft.frequency === 'custom_days' && (
                   <label className="block text-xs">
@@ -773,60 +770,60 @@ export function AdminPopupsTab() {
                   </label>
                 )}
 
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1.5 block font-medium text-foreground">Audience ciblée</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Audience ciblée"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={draft.audience}
-                    onChange={(e) =>
-                      setDraft({ ...draft, audience: e.target.value as PopupAudience })
+                    onChange={(val) =>
+                      setDraft({ ...draft, audience: val as PopupAudience })
                     }
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    {(Object.entries(AUDIENCE_LABELS) as [PopupAudience, string][]).map(
-                      ([k, label]) => (
-                        <option key={k} value={k}>
-                          {label}
-                        </option>
-                      )
+                    options={(Object.entries(AUDIENCE_LABELS) as [PopupAudience, string][]).map(
+                      ([k, label]) => ({ value: k, label })
                     )}
-                  </select>
-                </label>
+                  />
+                </div>
 
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1.5 block font-medium text-foreground">Appareil</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Appareil"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={draft.deviceTarget}
-                    onChange={(e) =>
-                      setDraft({ ...draft, deviceTarget: e.target.value as PopupDeviceTarget })
+                    onChange={(val) =>
+                      setDraft({ ...draft, deviceTarget: val as PopupDeviceTarget })
                     }
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    <option value="all">Tous (Desktop & Mobile)</option>
-                    <option value="desktop">Ordinateur uniquement</option>
-                    <option value="mobile">Mobile uniquement</option>
-                  </select>
-                </label>
+                    options={[
+                      { value: 'all', label: 'Tous (Desktop & Mobile)' },
+                      { value: 'desktop', label: 'Ordinateur uniquement' },
+                      { value: 'mobile', label: 'Mobile uniquement' },
+                    ]}
+                  />
+                </div>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1.5 block font-medium text-foreground">Pages ciblées</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Pages ciblées"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={draft.pageScope}
-                    onChange={(e) =>
-                      setDraft({ ...draft, pageScope: e.target.value as PopupPageScope })
+                    onChange={(val) =>
+                      setDraft({ ...draft, pageScope: val as PopupPageScope })
                     }
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    {(Object.entries(PAGE_SCOPE_LABELS) as [PopupPageScope, string][]).map(
-                      ([k, label]) => (
-                        <option key={k} value={k}>
-                          {label}
-                        </option>
-                      )
+                    options={(Object.entries(PAGE_SCOPE_LABELS) as [PopupPageScope, string][]).map(
+                      ([k, label]) => ({ value: k, label })
                     )}
-                  </select>
-                </label>
+                  />
+                </div>
 
                 <label className="block text-xs">
                   <span className="mb-1.5 block font-medium text-foreground">

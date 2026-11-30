@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   ArrowDown,
   ArrowUp,
@@ -297,35 +298,37 @@ export function AdminNavigationTab() {
             />
           </label>
 
-          <label className="block text-xs">
+          <div className="block text-xs">
             <span className="mb-1 block font-medium text-muted-foreground">Icône</span>
-            <select
+            <ThemedSelect
+              ariaLabel="Icône"
+              size="sm"
+              surface="background"
+              className="w-full"
               value={newIcon}
-              onChange={(e) => setNewIcon(e.target.value as MenuIconKey)}
-              className="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
-            >
-              {MENU_ICON_OPTIONS.map((opt) => (
-                <option key={opt.key} value={opt.key}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={(val) => setNewIcon(val as MenuIconKey)}
+              options={MENU_ICON_OPTIONS.map((opt) => ({
+                value: opt.key,
+                label: opt.label,
+              }))}
+            />
+          </div>
 
-          <label className="block text-xs">
+          <div className="block text-xs">
             <span className="mb-1 block font-medium text-muted-foreground">Visibilité</span>
-            <select
+            <ThemedSelect
+              ariaLabel="Visibilité"
+              size="sm"
+              surface="background"
+              className="w-full"
               value={newAuthRule}
-              onChange={(e) => setNewAuthRule(e.target.value as MenuAuthRule)}
-              className="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
-            >
-              {Object.entries(MENU_AUTH_RULE_LABELS).map(([k, lbl]) => (
-                <option key={k} value={k}>
-                  {lbl}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={(val) => setNewAuthRule(val as MenuAuthRule)}
+              options={Object.entries(MENU_AUTH_RULE_LABELS).map(([k, lbl]) => ({
+                value: k,
+                label: lbl,
+              }))}
+            />
+          </div>
 
           <div className="flex flex-wrap items-center gap-3 pb-1.5 text-xs text-foreground">
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -455,39 +458,41 @@ export function AdminNavigationTab() {
                   />
                 </label>
 
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1 block text-muted-foreground">Icône</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Icône"
+                    size="xs"
+                    surface="background"
+                    className="w-full"
                     value={item.icon}
-                    onChange={(e) =>
-                      updateItem(item.id, { icon: e.target.value as MenuIconKey })
+                    onChange={(val) =>
+                      updateItem(item.id, { icon: val as MenuIconKey })
                     }
-                    className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    {MENU_ICON_OPTIONS.map((opt) => (
-                      <option key={opt.key} value={opt.key}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={MENU_ICON_OPTIONS.map((opt) => ({
+                      value: opt.key,
+                      label: opt.label,
+                    }))}
+                  />
+                </div>
 
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1 block text-muted-foreground">Règle d’accès</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Règle d’accès"
+                    size="xs"
+                    surface="background"
+                    className="w-full"
                     value={item.authRule}
-                    onChange={(e) =>
-                      updateItem(item.id, { authRule: e.target.value as MenuAuthRule })
+                    onChange={(val) =>
+                      updateItem(item.id, { authRule: val as MenuAuthRule })
                     }
-                    className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    {Object.entries(MENU_AUTH_RULE_LABELS).map(([k, lbl]) => (
-                      <option key={k} value={k}>
-                        {lbl}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={Object.entries(MENU_AUTH_RULE_LABELS).map(([k, lbl]) => ({
+                      value: k,
+                      label: lbl,
+                    }))}
+                  />
+                </div>
 
                 <div className="flex flex-wrap items-center gap-3 text-xs text-foreground pt-3 sm:pt-0">
                   <label className="inline-flex items-center gap-1 cursor-pointer">

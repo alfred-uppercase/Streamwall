@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   ArrowLeft,
   ArrowRight,
@@ -544,51 +545,56 @@ export function AdminHomeSectionsTab() {
               />
             </div>
 
-            <select
-              aria-label="Type de contenu"
+            <ThemedSelect
+              ariaLabel="Type de contenu"
+              size="sm"
+              surface="background"
+              className="w-full sm:col-span-2"
               value={pickerType}
-              onChange={(e) => {
-                setPickerType(e.target.value);
+              onChange={(val) => {
+                setPickerType(val);
                 setPickerPage(1);
               }}
-              className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground sm:col-span-2"
-            >
-              <option value="all">Tous types</option>
-              <option value="film">Films</option>
-              <option value="serie">Séries</option>
-              <option value="anime">Animes</option>
-            </select>
+              options={[
+                { value: 'all', label: 'Tous types' },
+                { value: 'film', label: 'Films' },
+                { value: 'serie', label: 'Séries' },
+                { value: 'anime', label: 'Animes' },
+              ]}
+            />
 
-            <select
-              aria-label="Genre"
+            <ThemedSelect
+              ariaLabel="Genre"
+              size="sm"
+              surface="background"
+              className="w-full sm:col-span-3"
               value={pickerGenre}
-              onChange={(e) => {
-                setPickerGenre(e.target.value);
+              onChange={(val) => {
+                setPickerGenre(val);
                 setPickerPage(1);
               }}
-              className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground sm:col-span-3"
-            >
-              <option value="">Tous genres</option>
-              {pickerGenres.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Tous genres' },
+                ...pickerGenres.map((g) => ({ value: g, label: g })),
+              ]}
+            />
 
-            <select
-              aria-label="Trier"
+            <ThemedSelect
+              ariaLabel="Trier"
+              size="sm"
+              surface="background"
+              className="w-full sm:col-span-2"
               value={pickerSort}
-              onChange={(e) => {
-                setPickerSort(e.target.value as CatalogueFilters['sort']);
+              onChange={(val) => {
+                setPickerSort(val as CatalogueFilters['sort']);
                 setPickerPage(1);
               }}
-              className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground sm:col-span-2"
-            >
-              <option value="recent">Récents</option>
-              <option value="pertinence">Pertinence</option>
-              <option value="annee_desc">Année ↓</option>
-            </select>
+              options={[
+                { value: 'recent', label: 'Récents' },
+                { value: 'pertinence', label: 'Pertinence' },
+                { value: 'annee_desc', label: 'Année ↓' },
+              ]}
+            />
           </div>
 
           {pickerQuery.isLoading && !pickerQuery.data ? (

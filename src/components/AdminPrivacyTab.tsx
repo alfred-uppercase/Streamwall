@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   ArrowDown,
   ArrowUp,
@@ -351,29 +352,30 @@ export function AdminPrivacyTab() {
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                      <span className="mb-1 block text-[11px] font-medium text-muted-foreground">
                         Icône
-                      </label>
-                      <select
+                      </span>
+                      <ThemedSelect
+                        ariaLabel="Icône"
+                        size="sm"
+                        surface="background"
+                        className="w-full"
                         value={item.icon}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateSection(secIndex, (sec) => ({
                             ...sec,
                             items: sec.items.map((it, idx) =>
                               idx === itemIndex
-                                ? { ...it, icon: e.target.value as PrivacyIconKey }
+                                ? { ...it, icon: val as PrivacyIconKey }
                                 : it
                             ),
                           }))
                         }
-                        className="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
-                      >
-                        {ICON_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
+                        options={ICON_OPTIONS.map((opt) => ({
+                          value: opt.value,
+                          label: opt.label,
+                        }))}
+                      />
                     </div>
 
                     <div>

@@ -6,6 +6,7 @@ import type { CustomApiItem, CustomApiPublicModule, Item } from '../shared/types
 import { api, useAuth } from '../lib/client';
 import { useDocumentTitle } from '../lib/siteConfig';
 import { FavoriteButton, PosterSkeletonGrid } from '../components/PosterCard';
+import { ThemedSelect } from '../components/ThemedSelect';
 
 function sanitizePosterUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -300,80 +301,70 @@ export function CustomCataloguePage() {
         mod.filters.showSortFilter) && (
         <div className="mb-8 flex flex-wrap items-center gap-3">
           {(!mod || mod.filters.showGenreFilter) && genres.length > 0 && (
-            <select
-              aria-label="Genre"
+            <ThemedSelect
+              ariaLabel="Genre"
               value={genre}
-              onChange={(e) => {
-                setGenre(e.target.value);
+              onChange={(val) => {
+                setGenre(val);
                 setPage(1);
               }}
-              className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="">Tous les genres</option>
-              {genres.map((g) => (
-                <option key={g.nom} value={g.nom}>
-                  {g.nom}
-                  {g.total > 0 ? ` (${g.total})` : ''}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Tous les genres' },
+                ...genres.map((g) => ({
+                  value: g.nom,
+                  label: `${g.nom}${g.total > 0 ? ` (${g.total})` : ''}`,
+                })),
+              ]}
+            />
           )}
 
           {(!mod || mod.filters.showCountryFilter) && countries.length > 0 && (
-            <select
-              aria-label="Pays"
+            <ThemedSelect
+              ariaLabel="Pays"
               value={pays}
-              onChange={(e) => {
-                setPays(e.target.value);
+              onChange={(val) => {
+                setPays(val);
                 setPage(1);
               }}
-              className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="">Tous les pays</option>
-              {countries.map((p) => (
-                <option key={p.code} value={p.code}>
-                  {p.code}
-                  {p.total > 0 ? ` (${p.total})` : ''}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Tous les pays' },
+                ...countries.map((p) => ({
+                  value: p.code,
+                  label: `${p.code}${p.total > 0 ? ` (${p.total})` : ''}`,
+                })),
+              ]}
+            />
           )}
 
           {(!mod || mod.filters.showYearFilter) && (
-            <select
-              aria-label="Année"
+            <ThemedSelect
+              ariaLabel="Année"
               value={annee}
-              onChange={(e) => {
-                setAnnee(e.target.value);
+              tabular
+              onChange={(val) => {
+                setAnnee(val);
                 setPage(1);
               }}
-              className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground tabular-nums focus:border-primary focus:outline-none"
-            >
-              <option value="">Toutes les années</option>
-              {years.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Toutes les années' },
+                ...years.map((y) => ({ value: y, label: String(y) })),
+              ]}
+            />
           )}
 
           {(!mod || mod.filters.showSortFilter) && sortOptions.length > 0 && (
-            <select
-              aria-label="Trier par"
+            <ThemedSelect
+              ariaLabel="Trier par"
               value={effectiveSort}
-              onChange={(e) => {
-                setSort(e.target.value);
+              onChange={(val) => {
+                setSort(val);
                 setPage(1);
               }}
-              className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground focus:border-primary focus:outline-none"
-            >
-              {sortOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              options={sortOptions.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+              }))}
+            />
           )}
 
           {hasActiveFilters && (

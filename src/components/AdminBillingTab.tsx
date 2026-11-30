@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   CheckCircle2,
   Copy,
@@ -405,26 +406,30 @@ export function AdminBillingTab() {
                   />
                 </label>
 
-                <label className="block text-sm">
+                <div className="block text-sm">
                   <span className="mb-1.5 block font-medium text-foreground">Niveau d’accès</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Niveau d’accès"
+                    size="md"
+                    surface="background"
+                    className="w-full"
                     disabled={draft.id === 'free'}
                     value={draft.tier}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setDraft({
                         ...draft,
-                        tier: e.target.value === 'pro' ? 'pro' : 'free',
-                        ...(e.target.value === 'free'
+                        tier: val === 'pro' ? 'pro' : 'free',
+                        ...(val === 'free'
                           ? { price: 0, billingCycle: 'none', durationDays: 0, autoRenew: false }
                           : { billingCycle: draft.billingCycle === 'none' ? 'monthly' : draft.billingCycle, durationDays: draft.durationDays || 30 }),
                       })
                     }
-                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none disabled:opacity-60"
-                  >
-                    <option value="free">Gratuit (Basic)</option>
-                    <option value="pro">Pro (Couronne dorée + Lecteur Pro)</option>
-                  </select>
-                </label>
+                    options={[
+                      { value: 'free', label: 'Gratuit (Basic)' },
+                      { value: 'pro', label: 'Pro (Couronne dorée + Lecteur Pro)' },
+                    ]}
+                  />
+                </div>
               </div>
 
               <label className="block text-sm">
@@ -461,12 +466,16 @@ export function AdminBillingTab() {
                       className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono text-foreground focus:border-primary focus:outline-none"
                     />
                   </label>
-                  <label className="block text-sm">
+                  <div className="block text-sm">
                     <span className="mb-1.5 block font-medium text-foreground">Cycle</span>
-                    <select
+                    <ThemedSelect
+                      ariaLabel="Cycle"
+                      size="md"
+                      surface="background"
+                      className="w-full"
                       value={draft.billingCycle}
-                      onChange={(e) => {
-                        const cycle = e.target.value as BillingCycle;
+                      onChange={(val) => {
+                        const cycle = val as BillingCycle;
                         const presetDays =
                           cycle === 'monthly'
                             ? 30
@@ -479,15 +488,15 @@ export function AdminBillingTab() {
                                   : draft.durationDays;
                         setDraft({ ...draft, billingCycle: cycle, durationDays: presetDays });
                       }}
-                      className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-                    >
-                      <option value="monthly">Mensuel</option>
-                      <option value="quarterly">Trimestriel</option>
-                      <option value="yearly">Annuel</option>
-                      <option value="lifetime">À vie</option>
-                      <option value="custom">Personnalisé</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: 'monthly', label: 'Mensuel' },
+                        { value: 'quarterly', label: 'Trimestriel' },
+                        { value: 'yearly', label: 'Annuel' },
+                        { value: 'lifetime', label: 'À vie' },
+                        { value: 'custom', label: 'Personnalisé' },
+                      ]}
+                    />
+                  </div>
                   <label className="block text-sm">
                     <span className="mb-1.5 block font-medium text-foreground">
                       Durée (jours, 0 = ∞)

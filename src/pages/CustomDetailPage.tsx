@@ -752,6 +752,7 @@ export function CustomDetailPage() {
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {[
                     'Lien mort / ne charge pas',
+                    'Lien de téléchargement manquant ou ne marche plus',
                     'Mauvais titre / vidéo',
                     'Son / audio décalé',
                     'Sous-titres manquants',

@@ -4490,16 +4490,12 @@ export async function createApiApp(): Promise<express.Express> {
   <style>
     body { margin: 0; height: 100vh; display: grid; place-items: center; background: #0b0e17; color: #f3f4f6; font-family: system-ui, sans-serif; text-align: center; padding: 24px; }
     .box { max-width: 460px; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 28px; background: #131826; }
-    h2 { margin: 0 0 10px; font-size: 18px; color: #f5b938; }
-    p { margin: 0; font-size: 14px; line-height: 1.6; color: #9ca3af; }
-    code { display: inline-block; margin-top: 12px; font-size: 12px; color: #d1d5db; background: rgba(255,255,255,0.06); padding: 4px 10px; border-radius: 6px; }
+    h2 { margin: 0; font-size: 18px; color: #f5b938; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h2>Embed temporairement indisponible</h2>
-    <p>Le fournisseur d’embed ne répond pas dans le délai imparti. Vérifiez le champ « Embed provider » dans l’onglet Administration.</p>
-    <code>${escapeHtml(embedProvider)}/${escapeHtml(splat)}</code>
+    <h2>Embed ne répond pas</h2>
   </div>
 </body>
 </html>`);

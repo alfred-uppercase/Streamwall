@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   CheckCircle2,
   ExternalLink,
@@ -454,20 +455,21 @@ export function AdminCustomApisTab() {
                 </label>
 
                 <div className="grid grid-cols-2 gap-3 items-end">
-                  <label className="block text-xs">
+                  <div className="block text-xs">
                     <span className="mb-1 block font-medium text-foreground">Icône menu</span>
-                    <select
+                    <ThemedSelect
+                      ariaLabel="Icône menu"
+                      size="sm"
+                      surface="background"
+                      className="w-full"
                       value={draft.icon}
-                      onChange={(e) => setDraft({ ...draft, icon: e.target.value as MenuIconKey })}
-                      className="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
-                    >
-                      {MENU_ICON_OPTIONS.map((opt) => (
-                        <option key={opt.key} value={opt.key}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={(val) => setDraft({ ...draft, icon: val as MenuIconKey })}
+                      options={MENU_ICON_OPTIONS.map((opt) => ({
+                        value: opt.key,
+                        label: opt.label,
+                      }))}
+                    />
+                  </div>
 
                   <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground cursor-pointer">
                     <input
@@ -710,20 +712,21 @@ export function AdminCustomApisTab() {
                   />
                 </label>
 
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1 block font-medium text-foreground">Tri par défaut</span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Tri par défaut"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={draft.filters.defaultSort}
-                    onChange={(e) => patchFilters({ defaultSort: e.target.value })}
-                    className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none"
-                  >
-                    {draft.filters.sortOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label} ({opt.value})
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    onChange={(val) => patchFilters({ defaultSort: val })}
+                    options={draft.filters.sortOptions.map((opt) => ({
+                      value: opt.value,
+                      label: `${opt.label} (${opt.value})`,
+                    }))}
+                  />
+                </div>
               </div>
 
               <div className="space-y-2 pt-2 border-t border-border">
@@ -817,41 +820,49 @@ export function AdminCustomApisTab() {
                   />
                 </label>
 
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1 block font-medium text-foreground">
                     Colonnes grille mobile
                   </span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Colonnes grille mobile"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={draft.sections.mobileGridCols}
-                    onChange={(e) =>
-                      patchSections({ mobileGridCols: Number(e.target.value) === 2 ? 2 : 3 })
+                    onChange={(val) =>
+                      patchSections({ mobileGridCols: Number(val) === 2 ? 2 : 3 })
                     }
-                    className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground"
-                  >
-                    <option value={3}>3 colonnes (compact)</option>
-                    <option value={2}>2 colonnes (grandes cartes)</option>
-                  </select>
-                </label>
+                    options={[
+                      { value: 3, label: '3 colonnes (compact)' },
+                      { value: 2, label: '2 colonnes (grandes cartes)' },
+                    ]}
+                  />
+                </div>
 
-                <label className="block text-xs">
+                <div className="block text-xs">
                   <span className="mb-1 block font-medium text-foreground">
                     Colonnes grille ordinateur
                   </span>
-                  <select
+                  <ThemedSelect
+                    ariaLabel="Colonnes grille ordinateur"
+                    size="sm"
+                    surface="background"
+                    className="w-full"
                     value={draft.sections.desktopGridCols}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
+                    onChange={(valStr) => {
+                      const val = Number(valStr);
                       patchSections({
                         desktopGridCols: val === 4 ? 4 : val === 5 ? 5 : 6,
                       });
                     }}
-                    className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground"
-                  >
-                    <option value={4}>4 colonnes</option>
-                    <option value={5}>5 colonnes</option>
-                    <option value={6}>6 colonnes</option>
-                  </select>
-                </label>
+                    options={[
+                      { value: 4, label: '4 colonnes' },
+                      { value: 5, label: '5 colonnes' },
+                      { value: 6, label: '6 colonnes' },
+                    ]}
+                  />
+                </div>
               </div>
 
               <div className="space-y-2 border-t border-border pt-4">

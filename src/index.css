@@ -35,6 +35,7 @@
 }
 
 :root {
+  color-scheme: dark;
   --scrim: oklch(0 0 0);
   --media-foreground: oklch(0.98 0.003 260);
   --radius: 0.625rem;

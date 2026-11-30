@@ -53,7 +53,7 @@ export function CaptchaChallenge({
       <div className="flex items-center justify-between gap-2 text-xs font-medium text-foreground">
         <span className="inline-flex items-center gap-1.5">
           <ShieldCheck className="size-3.5 text-primary" />
-          <span>Code de sécurité (CAPTCHA)</span>
+          <span>CAPTCHA</span>
         </span>
         <button
           type="button"

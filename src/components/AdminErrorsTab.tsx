@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -183,31 +184,34 @@ export function AdminErrorsTab() {
             />
           </div>
 
-          <select
-            aria-label="Filtrer par niveau"
+          <ThemedSelect
+            ariaLabel="Filtrer par niveau"
+            size="sm"
+            surface="background"
             value={level}
-            onChange={(e) => setLevel(e.target.value)}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none"
-          >
-            <option value="">Tous les niveaux</option>
-            <option value="fatal">Critique</option>
-            <option value="error">Erreur</option>
-            <option value="warn">Alerte</option>
-          </select>
+            onChange={(val) => setLevel(val)}
+            options={[
+              { value: '', label: 'Tous les niveaux' },
+              { value: 'fatal', label: 'Critique' },
+              { value: 'error', label: 'Erreur' },
+              { value: 'warn', label: 'Alerte' },
+            ]}
+          />
 
-          <select
-            aria-label="Filtrer par source"
+          <ThemedSelect
+            ariaLabel="Filtrer par source"
+            size="sm"
+            surface="background"
             value={source}
-            onChange={(e) => setSource(e.target.value)}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none"
-          >
-            <option value="">Toutes les sources</option>
-            {(Object.keys(SOURCE_LABELS) as ErrorLogSource[]).map((key) => (
-              <option key={key} value={key}>
-                {SOURCE_LABELS[key]}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setSource(val)}
+            options={[
+              { value: '', label: 'Toutes les sources' },
+              ...(Object.keys(SOURCE_LABELS) as ErrorLogSource[]).map((key) => ({
+                value: key,
+                label: SOURCE_LABELS[key],
+              })),
+            ]}
+          />
         </div>
 
         {/* Logs List */}

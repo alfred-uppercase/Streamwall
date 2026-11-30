@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   CheckCircle2,
   Clock,
@@ -83,16 +84,19 @@ function ReportRow({
       </div>
 
       <div className="grid gap-2.5 sm:grid-cols-[180px_1fr_auto] items-center pt-1">
-        <select
-          aria-label="Statut du signalement"
+        <ThemedSelect
+          ariaLabel="Statut du signalement"
+          size="sm"
+          surface="background"
+          className="w-full font-medium"
           value={status}
-          onChange={(e) => setStatus(e.target.value as BrokenReportStatus)}
-          className="h-9 rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus:border-primary focus:outline-none"
-        >
-          <option value="pending">En attente</option>
-          <option value="resolved">Corrigé / Résolu</option>
-          <option value="rejected">Rejeté / Faux positif</option>
-        </select>
+          onChange={(val) => setStatus(val as BrokenReportStatus)}
+          options={[
+            { value: 'pending', label: 'En attente' },
+            { value: 'resolved', label: 'Corrigé / Résolu' },
+            { value: 'rejected', label: 'Rejeté / Faux positif' },
+          ]}
+        />
 
         <input
           type="text"
@@ -194,17 +198,20 @@ function RequestRow({
       </div>
 
       <div className="grid gap-2.5 sm:grid-cols-[170px_1fr_1fr_auto] items-center pt-1">
-        <select
-          aria-label="Statut de la demande"
+        <ThemedSelect
+          ariaLabel="Statut de la demande"
+          size="sm"
+          surface="background"
+          className="w-full font-medium"
           value={status}
-          onChange={(e) => setStatus(e.target.value as ContentRequestStatus)}
-          className="h-9 rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus:border-primary focus:outline-none"
-        >
-          <option value="pending">En attente</option>
-          <option value="in_progress">En cours d’ajout</option>
-          <option value="added">Ajouté au catalogue</option>
-          <option value="rejected">Non disponible</option>
-        </select>
+          onChange={(val) => setStatus(val as ContentRequestStatus)}
+          options={[
+            { value: 'pending', label: 'En attente' },
+            { value: 'in_progress', label: 'En cours d’ajout' },
+            { value: 'added', label: 'Ajouté au catalogue' },
+            { value: 'rejected', label: 'Non disponible' },
+          ]}
+        />
 
         <input
           type="text"

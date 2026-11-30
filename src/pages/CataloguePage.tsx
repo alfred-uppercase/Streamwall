@@ -7,6 +7,7 @@ import type { CatalogueFilters } from '../shared/types';
 import { api, useAuth } from '../lib/client';
 import { useDocumentTitle } from '../lib/siteConfig';
 import { PosterCard, PosterSkeletonGrid } from '../components/PosterCard';
+import { ThemedSelect } from '../components/ThemedSelect';
 
 const SEARCH_HISTORY_KEY = 'tapenaka_catalogue_search_history';
 const MAX_SEARCH_HISTORY = 5;
@@ -442,67 +443,60 @@ export function CataloguePage() {
           ))}
         </div>
 
-        <select
-          aria-label="Genre"
+        <ThemedSelect
+          ariaLabel="Genre"
           value={genre}
-          onChange={(e) => {
-            setGenre(e.target.value);
+          onChange={(val) => {
+            setGenre(val);
             setPage(1);
           }}
-          className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground focus:border-primary focus:outline-none"
-        >
-          <option value="">Tous les genres</option>
-          {genres.map((g) => (
-            <option key={g} value={g}>
-              {g}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: '', label: 'Tous les genres' },
+            ...genres.map((g) => ({ value: g, label: g })),
+          ]}
+        />
 
-        <select
-          aria-label="Année de sortie"
+        <ThemedSelect
+          ariaLabel="Année de sortie"
           value={year}
-          onChange={(e) => {
-            setYear(e.target.value);
+          tabular
+          onChange={(val) => {
+            setYear(val);
             setPage(1);
           }}
-          className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground tabular-nums focus:border-primary focus:outline-none"
-        >
-          <option value="">Toutes les années</option>
-          {YEARS.map((y) => (
-            <option key={y} value={y}>
-              {y}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: '', label: 'Toutes les années' },
+            ...YEARS.map((y) => ({ value: y, label: y })),
+          ]}
+        />
 
-        <select
-          aria-label="Langue audio"
+        <ThemedSelect
+          ariaLabel="Langue audio"
           value={lang}
-          onChange={(e) => {
-            setLang(e.target.value);
+          onChange={(val) => {
+            setLang(val);
             setPage(1);
           }}
-          className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground focus:border-primary focus:outline-none"
-        >
-          <option value="">Toutes les langues</option>
-          <option value="vf">VF / Français</option>
-          <option value="vostfr">VOSTFR</option>
-        </select>
+          options={[
+            { value: '', label: 'Toutes les langues' },
+            { value: 'vf', label: 'VF / Français' },
+            { value: 'vostfr', label: 'VOSTFR' },
+          ]}
+        />
 
-        <select
-          aria-label="Trier par"
+        <ThemedSelect
+          ariaLabel="Trier par"
           value={sort}
-          onChange={(e) => {
-            setSort(e.target.value as CatalogueFilters['sort']);
+          onChange={(val) => {
+            setSort(val as CatalogueFilters['sort']);
             setPage(1);
           }}
-          className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground focus:border-primary focus:outline-none"
-        >
-          <option value="recent">Plus récents</option>
-          <option value="pertinence">Pertinence</option>
-          <option value="annee_desc">Année décroissante</option>
-        </select>
+          options={[
+            { value: 'recent', label: 'Plus récents' },
+            { value: 'pertinence', label: 'Pertinence' },
+            { value: 'annee_desc', label: 'Année décroissante' },
+          ]}
+        />
 
         {hasActiveFilters && (
           <button

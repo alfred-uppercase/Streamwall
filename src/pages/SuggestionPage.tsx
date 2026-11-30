@@ -6,6 +6,7 @@ import { getContentDetailPath, getContentTypeLabel } from '../shared/types';
 import { api } from '../lib/client';
 import { useDocumentTitle } from '../lib/siteConfig';
 import { PosterCard, PosterSkeletonGrid } from '../components/PosterCard';
+import { ThemedSelect } from '../components/ThemedSelect';
 
 const TYPES = [
   { value: 'all', label: 'Surprise totale' },
@@ -85,22 +86,18 @@ export function SuggestionPage() {
           ))}
         </div>
 
-        <select
-          aria-label="Genre pour la suggestion"
+        <ThemedSelect
+          ariaLabel="Genre pour la suggestion"
           value={genre}
-          onChange={(e) => {
-            setGenre(e.target.value);
+          onChange={(val) => {
+            setGenre(val);
             setSeed((s) => s + 1);
           }}
-          className="h-10 rounded-lg border border-input bg-card px-3 text-sm text-foreground focus:border-primary focus:outline-none"
-        >
-          <option value="">Tous les genres</option>
-          {(genresQuery.data?.genres ?? []).map((g) => (
-            <option key={g} value={g}>
-              {g}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: '', label: 'Tous les genres' },
+            ...(genresQuery.data?.genres ?? []).map((g) => ({ value: g, label: g })),
+          ]}
+        />
       </div>
 
       {/* Spotlight pick */}

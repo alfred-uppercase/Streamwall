@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ThemedSelect } from './ThemedSelect';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -1291,16 +1292,18 @@ export function AdminEmailsTab({
               placeholder="Filtrer par destinataire, sujet ou erreur…"
               className="h-9 min-w-56 flex-1 rounded-lg border border-input bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
-            <select
-              aria-label="Filtrer par statut d'envoi"
+            <ThemedSelect
+              ariaLabel="Filtrer par statut d'envoi"
+              size="sm"
+              surface="background"
               value={logStatusFilter}
-              onChange={(e) => setLogStatusFilter(e.target.value as 'all' | 'sent' | 'failed')}
-              className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="all">Tous les statuts</option>
-              <option value="sent">Envoyés uniquement</option>
-              <option value="failed">Échoués uniquement</option>
-            </select>
+              onChange={(val) => setLogStatusFilter(val as 'all' | 'sent' | 'failed')}
+              options={[
+                { value: 'all', label: 'Tous les statuts' },
+                { value: 'sent', label: 'Envoyés uniquement' },
+                { value: 'failed', label: 'Échoués uniquement' },
+              ]}
+            />
           </div>
 
           <div className="overflow-x-auto rounded-lg border border-border">
