@@ -26,6 +26,7 @@ import type {
   DetailResponse,
   EmailTemplateConfig,
   EmailTemplateKey,
+  EpisodeDownloadsBatchResponse,
   ErrorLogListResponse,
   FilmDownloadAdminConfig,
   FilmDownloadItem,
@@ -303,6 +304,14 @@ export const api = {
   },
   details: (type: string, id: string) =>
     apiRequest<DetailResponse>(`/api/details/${encodeURIComponent(type)}/${encodeURIComponent(id)}`),
+  episodeDownloads: (payload: {
+    serieId: number;
+    episodes: Array<{ saison: number; episode: number; episodeId?: number }>;
+  }) =>
+    apiRequest<EpisodeDownloadsBatchResponse>('/api/downloads/episodes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   inspectProtectedLink: (token: string) =>
     apiRequest<ProtectedLinkInspectResponse>(
       `/api/linprotect/inspect?token=${encodeURIComponent(token)}`

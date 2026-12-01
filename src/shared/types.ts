@@ -67,6 +67,7 @@ export interface FilmDownloadItem {
   id: number;
   filename: string;
   quality: string;
+  lang?: string;
   protectToken: string;
 }
 
@@ -74,6 +75,22 @@ export interface LockedFilmDownloadItem {
   id: number;
   filename: string;
   quality: string;
+  lang?: string;
+}
+
+export interface EpisodeDownloadAvailability {
+  saison: number;
+  episode: number;
+  count: number;
+  downloads: FilmDownloadItem[];
+  lockedDownloads?: LockedFilmDownloadItem[];
+  downloadLocked: boolean;
+  downloadMessage?: string;
+}
+
+export interface EpisodeDownloadsBatchResponse {
+  serieId: number;
+  items: Record<string, EpisodeDownloadAvailability>;
 }
 
 export interface ProtectedLinkChallenge {

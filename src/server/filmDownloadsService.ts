@@ -11,6 +11,7 @@ interface NormalizedUpstreamDownload {
   id: number;
   filename: string;
   quality: string;
+  lang: string;
   url: string;
 }
 
@@ -123,10 +124,14 @@ function normalizeUpstreamDownloadItem(
   const rawQuality = typeof raw.quality === 'string' ? raw.quality.trim() : '';
   const quality = rawQuality.slice(0, 48);
 
+  const rawLang = typeof raw.lang === 'string' ? raw.lang.trim() : '';
+  const lang = rawLang.slice(0, 32);
+
   return {
     id,
     filename,
     quality,
+    lang,
     url: safeUrl,
   };
 }
@@ -146,6 +151,7 @@ function toProtectedPublicItem(
     id: entry.id,
     filename: entry.filename,
     quality: entry.quality,
+    ...(entry.lang ? { lang: entry.lang } : {}),
     protectToken,
   };
 }
@@ -240,6 +246,210 @@ export async function fetchFilmDownloads(
   return upstreamItems
     .map((entry) => toProtectedPublicItem(entry, filmId))
     .filter((item): item is FilmDownloadItem => Boolean(item));
+}
+
+export async function fetchEpisodeDownloads(
+  params: {
+    serieId?: number;
+    saison?: number;
+    episode?: number;
+    episodeId?: number;
+  },
+  config: { apiUrl: string; apiKey: string },
+  onError?: (info: FilmDownloadFetchErrorInfo) => void
+): Promise<FilmDownloadItem[]> {
+  const apiUrl = config.apiUrl.trim();
+  const apiKey = config.apiKey.trim();
+  if (!apiUrl || !apiKey) return [];
+
+  const episodeId =
+    typeof params.episodeId === 'number' && Number.isInteger(params.episodeId) && params.episodeId >= 1
+      ? params.episodeId
+      : 0;
+  const serieId =
+    typeof params.serieId === 'number' && Number.isInteger(params.serieId) && params.serieId >= 1
+      ? params.serieId
+      : 0;
+  const saison =
+    typeof params.saison === 'number' && Number.isInteger(params.saison) && params.saison >= 0
+      ? params.saison
+      : -1;
+  const episode =
+    typeof params.episode === 'number' && Number.isInteger(params.episode) && params.episode >= 0
+      ? params.episode
+      : -1;
+
+  if (!episodeId && (!serieId || saison < 0 || episode < 0)) {
+    return [];
+  }
+
+  const requestBody = episodeId
+    ? { episode_id: episodeId }
+    : { serie_id: serieId, saison, episode };
+
+  const cacheKey = `ep_dl:${apiUrl}:${episodeId}:${serieId}:${saison}:${episode}:${tokenFingerprint(apiKey)}`;
+  let upstreamItems = filmDownloadsCache.get(cacheKey);
+
+  if (!upstreamItems) {
+    upstreamItems = await filmDownloadsCoalescer.run(cacheKey, async () => {
+      const recheck = filmDownloadsCache.get(cacheKey);
+      if (recheck) return recheck;
+
+      try {
+        const res = await fetch(apiUrl, {
+          method: 'POST',
+          signal: AbortSignal.timeout(7_000),
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+            'User-Agent': 'Mozilla/5.0 (Tapenaka StreamWall)',
+          },
+          body: JSON.stringify(requestBody),
+        });
+
+        // When an episode doesn't exist in the upstream download SQL database, api_f.php falls through to HTTP 400
+        if (res.status === 400 || res.status === 404) {
+          return filmDownloadsCache.set(cacheKey, [], DOWNLOADS_TTL_MS, DOWNLOADS_STALE_MS);
+        }
+
+        if (!res.ok) {
+          onError?.({
+            reason: `API téléchargement épisode HTTP ${res.status}`,
+            statusCode: res.status,
+          });
+          return filmDownloadsCache.getStale(cacheKey) ?? [];
+        }
+
+        const json = (await res.json()) as {
+          success?: unknown;
+          downloads?: unknown[];
+          error?: unknown;
+        };
+
+        if (!json || json.success !== true || !Array.isArray(json.downloads)) {
+          const upstreamErr =
+            json && typeof json.error === 'string' && json.error.trim()
+              ? `: ${json.error.trim().slice(0, 120)}`
+              : '';
+          onError?.({
+            reason: `Réponse API téléchargement épisode invalide${upstreamErr}`,
+            statusCode: res.status,
+          });
+          return filmDownloadsCache.getStale(cacheKey) ?? [];
+        }
+
+        const items: NormalizedUpstreamDownload[] = [];
+        for (let i = 0; i < json.downloads.length; i++) {
+          const entry = json.downloads[i];
+          if (!entry || typeof entry !== 'object') continue;
+          const normalized = normalizeUpstreamDownloadItem(entry as Record<string, unknown>, i);
+          if (normalized) items.push(normalized);
+        }
+
+        return filmDownloadsCache.set(cacheKey, items, DOWNLOADS_TTL_MS, DOWNLOADS_STALE_MS);
+      } catch (err) {
+        onError?.({
+          reason:
+            err instanceof Error && err.message
+              ? `Erreur réseau API téléchargement épisode : ${err.message.slice(0, 140)}`
+              : 'Erreur réseau API téléchargement épisode',
+        });
+        return filmDownloadsCache.getStale(cacheKey) ?? [];
+      }
+    });
+  }
+
+  const protectRefId = episodeId || serieId || 1;
+  return upstreamItems
+    .map((entry) => toProtectedPublicItem(entry, protectRefId))
+    .filter((item): item is FilmDownloadItem => Boolean(item));
+}
+
+export async function fetchEpisodesDownloadsBatch(
+  params: {
+    serieId: number;
+    episodes: Array<{ saison: number; episode: number; episodeId?: number }>;
+  },
+  config: { apiUrl: string; apiKey: string },
+  onError?: (info: FilmDownloadFetchErrorInfo) => void
+): Promise<Record<string, { saison: number; episode: number; downloads: FilmDownloadItem[] }>> {
+  const apiUrl = config.apiUrl.trim();
+  const apiKey = config.apiKey.trim();
+  if (!apiUrl || !apiKey || !Number.isInteger(params.serieId) || params.serieId < 1) {
+    return {};
+  }
+
+  const seen = new Set<string>();
+  const uniqueTargets: Array<{ key: string; saison: number; episode: number; episodeId?: number }> = [];
+  for (const ep of params.episodes) {
+    if (
+      typeof ep?.saison !== 'number' ||
+      typeof ep?.episode !== 'number' ||
+      !Number.isInteger(ep.saison) ||
+      !Number.isInteger(ep.episode) ||
+      ep.saison < 0 ||
+      ep.episode < 0
+    ) {
+      continue;
+    }
+    const key = `S${ep.saison}E${ep.episode}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueTargets.push({
+      key,
+      saison: ep.saison,
+      episode: ep.episode,
+      episodeId:
+        typeof ep.episodeId === 'number' && Number.isInteger(ep.episodeId) && ep.episodeId >= 1
+          ? ep.episodeId
+          : undefined,
+    });
+    if (uniqueTargets.length >= 100) break;
+  }
+
+  if (uniqueTargets.length === 0) {
+    return {};
+  }
+
+  const results: Record<string, { saison: number; episode: number; downloads: FilmDownloadItem[] }> = {};
+  let reportedError = false;
+  const onceError = onError
+    ? (info: FilmDownloadFetchErrorInfo) => {
+        if (reportedError) return;
+        reportedError = true;
+        onError(info);
+      }
+    : undefined;
+
+  let cursor = 0;
+  const concurrency = Math.min(8, uniqueTargets.length);
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (cursor < uniqueTargets.length) {
+        const idx = cursor++;
+        const target = uniqueTargets[idx];
+        const downloads = await fetchEpisodeDownloads(
+          {
+            serieId: params.serieId,
+            saison: target.saison,
+            episode: target.episode,
+            episodeId: target.episodeId,
+          },
+          { apiUrl, apiKey },
+          onceError
+        );
+        if (downloads.length > 0) {
+          results[target.key] = {
+            saison: target.saison,
+            episode: target.episode,
+            downloads,
+          };
+        }
+      }
+    })
+  );
+
+  return results;
 }
 
 export async function testFilmDownloadApi(

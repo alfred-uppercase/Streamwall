@@ -30,6 +30,8 @@ import type {
   EmailTemplateKey,
   EndpointCheck,
   Episode,
+  EpisodeDownloadAvailability,
+  EpisodeDownloadsBatchResponse,
   Item,
   ItemType,
   LastSeriesItem,
@@ -300,6 +302,7 @@ import {
   DEFAULT_FILM_DOWNLOAD_API_URL,
   DEFAULT_FILM_DOWNLOAD_MESSAGE,
   clearFilmDownloadsCache,
+  fetchEpisodesDownloadsBatch,
   fetchFilmDownloads,
   maskFilmDownloadToken,
   sanitizeFilmDownloadMessage,
@@ -4047,10 +4050,11 @@ export async function createApiApp(): Promise<express.Express> {
             downloads: canDownload ? filmDownloads : [],
             ...(downloadLocked
               ? {
-                  lockedDownloads: filmDownloads.map(({ id: dlId, filename, quality }) => ({
+                  lockedDownloads: filmDownloads.map(({ id: dlId, filename, quality, lang }) => ({
                     id: dlId,
                     filename,
                     quality,
+                    ...(lang ? { lang } : {}),
                   })),
                 }
               : {}),
@@ -4060,6 +4064,120 @@ export async function createApiApp(): Promise<express.Express> {
           }
         : {}),
     });
+  });
+
+  app.post('/api/downloads/episodes', async (req, res) => {
+    const ip = getClientIp(req);
+    const rl = consumeRateLimit(`ep_downloads:${ip}`, 60, 60_000);
+    if (!rl.allowed) {
+      res.status(429).json({ error: 'Trop de requêtes. Réessayez dans un instant.' });
+      return;
+    }
+
+    const serieId = Number(req.body?.serieId);
+    const rawEpisodes = Array.isArray(req.body?.episodes) ? req.body.episodes : [];
+    if (!Number.isInteger(serieId) || serieId < 1 || rawEpisodes.length === 0) {
+      res.status(400).json({ error: 'Paramètres invalides.' });
+      return;
+    }
+
+    const sanitizedEpisodes: Array<{ saison: number; episode: number; episodeId?: number }> = [];
+    for (const rawEp of rawEpisodes.slice(0, 100)) {
+      if (!rawEp || typeof rawEp !== 'object') continue;
+      const obj = rawEp as Record<string, unknown>;
+      const saison = Number(obj.saison);
+      const episode = Number(obj.episode);
+      const episodeId = Number(obj.episodeId);
+      if (
+        Number.isInteger(saison) &&
+        saison >= 0 &&
+        saison <= 500 &&
+        Number.isInteger(episode) &&
+        episode >= 0 &&
+        episode <= 5000
+      ) {
+        sanitizedEpisodes.push({
+          saison,
+          episode,
+          ...(Number.isInteger(episodeId) && episodeId >= 1 ? { episodeId } : {}),
+        });
+      }
+    }
+
+    if (sanitizedEpisodes.length === 0) {
+      res.status(400).json({ error: 'Aucun épisode valide fourni.' });
+      return;
+    }
+
+    const [auth, dlUrl, dlKey] = await Promise.all([
+      resolveAuth(req),
+      getFilmDownloadApiUrl(),
+      Promise.resolve(getFilmDownloadApiKey()),
+    ]);
+
+    res.setHeader('Vary', 'Authorization, Cookie');
+    res.setHeader('Cache-Control', 'private, no-cache');
+
+    if (!dlUrl || !dlKey) {
+      const emptyPayload: EpisodeDownloadsBatchResponse = { serieId, items: {} };
+      res.json(emptyPayload);
+      return;
+    }
+
+    const canDownload = Boolean(
+      auth && (auth.user.role === 'admin' || canPlanAccessFilmDownloads(auth.user.id))
+    );
+
+    const rawResults = await fetchEpisodesDownloadsBatch(
+      { serieId, episodes: sanitizedEpisodes },
+      { apiUrl: dlUrl, apiKey: dlKey },
+      (errInfo) => {
+        recordErrorLog({
+          level: 'warn',
+          source: 'upstream',
+          message: errInfo.reason,
+          route: req.originalUrl,
+          method: req.method,
+          statusCode: errInfo.statusCode ?? null,
+          context: {
+            serieId,
+            apiUrl: dlUrl,
+          },
+        });
+      }
+    );
+
+    const hasAny = Object.keys(rawResults).length > 0;
+    const downloadMessage = hasAny && !canDownload ? await getFilmDownloadMessage() : undefined;
+
+    const items: Record<string, EpisodeDownloadAvailability> = {};
+    for (const [key, entry] of Object.entries(rawResults)) {
+      items[key] = canDownload
+        ? {
+            saison: entry.saison,
+            episode: entry.episode,
+            count: entry.downloads.length,
+            downloads: entry.downloads,
+            downloadLocked: false,
+          }
+        : {
+            saison: entry.saison,
+            episode: entry.episode,
+            count: entry.downloads.length,
+            downloads: [],
+            lockedDownloads: entry.downloads.map(({ id: dlId, filename, quality, lang }) => ({
+              id: dlId,
+              filename,
+              quality,
+              ...(lang ? { lang } : {}),
+            })),
+            downloadLocked: true,
+            ...(downloadMessage ? { downloadMessage } : {}),
+          };
+    }
+
+    const payload: EpisodeDownloadsBatchResponse = { serieId, items };
+    res.json(payload);
   });
 
   // ─────────────────────────────────────────────────────────────────────────

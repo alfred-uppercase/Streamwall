@@ -2661,4 +2661,219 @@ test('Admin promo codes CRUD, public validation, and signup promo code verificat
   }
 });
 
+test('POST /api/downloads/episodes enforces Pro/Admin gating, preserves lang, and protects raw URLs', async () => {
+  const { resetRateLimitsForTest } = await import('../src/server/security.ts');
+  resetRateLimitsForTest();
+
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const memberAuth = (await memberLogin.json()) as { token: string };
+
+  const settingsRes = await fetch(`${baseUrl}/api/admin/settings`, {
+    headers: { Authorization: `Bearer ${adminAuth.token}` },
+  });
+  const settingsJson = (await settingsRes.json()) as {
+    filmDownload?: { apiUrl: string; message: string };
+  };
+  const originalDlUrl =
+    settingsJson.filmDownload?.apiUrl ?? 'https://streamwall.behoririka.mg/api/api_f.php';
+  const originalDlMsg =
+    settingsJson.filmDownload?.message ??
+    'Le téléchargement direct est réservé aux membres Pro et aux administrateurs.';
+
+  const epSecret = 'episodeSecretToken999';
+  const putRes = await fetch(`${baseUrl}/api/admin/settings/film-download`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({
+      apiUrl: 'https://ep-integ.example.com/api_f.php',
+      apiKey: epSecret,
+      message: 'Offre Pro requise pour télécharger cet épisode.',
+    }),
+  });
+  assert.equal(putRes.status, 200);
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (target === 'https://ep-integ.example.com/api_f.php') {
+      const headers = new Headers(init?.headers);
+      if (headers.get('Authorization') !== `Bearer ${epSecret}`) {
+        return new Response(JSON.stringify({ success: false, error: 'Invalid token' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const reqBody = JSON.parse(String(init?.body ?? '{}')) as {
+        serie_id?: number;
+        saison?: number;
+        episode?: number;
+      };
+      if (reqBody.serie_id === 909 && reqBody.saison === 1 && reqBody.episode === 1) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            type: 'episode',
+            serie_id: 909,
+            saison_num: 1,
+            episode_num: 1,
+            count: 2,
+            downloads: [
+              {
+                id: 501,
+                filename: 'Ep1.1080p.VF.mkv',
+                quality: '1080p',
+                lang: 'VF',
+                url: 'https://secret-ep-cdn.example.com/ep1-vf.mkv',
+              },
+              {
+                id: 502,
+                filename: 'Ep1.720p.VOSTFR.mkv',
+                quality: '720p',
+                lang: 'VOSTFR',
+                url: 'https://secret-ep-cdn.example.com/ep1-vostfr.mkv',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ success: false, error: 'Missing' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    // 1. Invalid payload rejected
+    const badRes = await realFetch(`${baseUrl}/api/downloads/episodes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serieId: 0, episodes: [] }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // 2. Guest receives locked episode download metadata with lang and zero raw URLs/tokens
+    const guestRes = await realFetch(`${baseUrl}/api/downloads/episodes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        serieId: 909,
+        episodes: [
+          { saison: 1, episode: 1 },
+          { saison: 1, episode: 2 },
+        ],
+      }),
+    });
+    assert.equal(guestRes.status, 200);
+    const guestText = await guestRes.text();
+    assert.equal(guestText.includes('secret-ep-cdn.example.com'), false);
+    const guestJson = JSON.parse(guestText) as {
+      serieId: number;
+      items: Record<
+        string,
+        {
+          count: number;
+          downloadLocked: boolean;
+          downloads: unknown[];
+          lockedDownloads?: Array<{ filename: string; quality: string; lang?: string }>;
+          downloadMessage?: string;
+        }
+      >;
+    };
+    assert.equal(guestJson.serieId, 909);
+    assert.equal(guestJson.items['S1E2'], undefined);
+    assert.equal(guestJson.items['S1E1']?.count, 2);
+    assert.equal(guestJson.items['S1E1']?.downloadLocked, true);
+    assert.equal(guestJson.items['S1E1']?.downloads.length, 0);
+    assert.equal(guestJson.items['S1E1']?.lockedDownloads?.[0]?.lang, 'VF');
+    assert.equal(guestJson.items['S1E1']?.lockedDownloads?.[1]?.lang, 'VOSTFR');
+    assert.equal(
+      guestJson.items['S1E1']?.downloadMessage,
+      'Offre Pro requise pour télécharger cet épisode.'
+    );
+
+    // 3. Free member also receives locked metadata
+    const freeRes = await realFetch(`${baseUrl}/api/downloads/episodes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberAuth.token}`,
+      },
+      body: JSON.stringify({
+        serieId: 909,
+        episodes: [{ saison: 1, episode: 1 }],
+      }),
+    });
+    assert.equal(freeRes.status, 200);
+    const freeJson = (await freeRes.json()) as {
+      items: Record<string, { downloadLocked: boolean; downloads: unknown[] }>;
+    };
+    assert.equal(freeJson.items['S1E1']?.downloadLocked, true);
+    assert.equal(freeJson.items['S1E1']?.downloads.length, 0);
+
+    // 4. Admin receives unlocked protectToken links with lang and zero raw URLs
+    const adminRes = await realFetch(`${baseUrl}/api/downloads/episodes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        serieId: 909,
+        episodes: [{ saison: 1, episode: 1 }],
+      }),
+    });
+    assert.equal(adminRes.status, 200);
+    const adminText = await adminRes.text();
+    assert.equal(adminText.includes('secret-ep-cdn.example.com'), false);
+    const adminJson = JSON.parse(adminText) as {
+      items: Record<
+        string,
+        {
+          downloadLocked: boolean;
+          downloads: Array<{ filename: string; quality: string; lang?: string; protectToken: string }>;
+        }
+      >;
+    };
+    assert.equal(adminJson.items['S1E1']?.downloadLocked, false);
+    assert.equal(adminJson.items['S1E1']?.downloads.length, 2);
+    assert.equal(adminJson.items['S1E1']?.downloads[0]?.lang, 'VF');
+    assert.equal(adminJson.items['S1E1']?.downloads[1]?.lang, 'VOSTFR');
+    assert.ok(adminJson.items['S1E1']?.downloads[0]?.protectToken);
+  } finally {
+    globalThis.fetch = realFetch;
+    await realFetch(`${baseUrl}/api/admin/settings/film-download`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        apiUrl: originalDlUrl,
+        clearApiKey: true,
+        message: originalDlMsg,
+      }),
+    });
+  }
+});
+
+
 

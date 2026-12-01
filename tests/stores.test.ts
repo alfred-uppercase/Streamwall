@@ -1435,4 +1435,112 @@ test('enrichDetailWithTmdb keeps anime seasons and episodes directly from upstre
   }
 });
 
+test('filmDownloadsService fetchEpisodeDownloads & fetchEpisodesDownloadsBatch preserve lang and handle missing episodes gracefully', async () => {
+  const {
+    clearFilmDownloadsCache,
+    fetchEpisodeDownloads,
+    fetchEpisodesDownloadsBatch,
+  } = await import('../src/server/filmDownloadsService.ts');
+  const { decryptProtectedLink } = await import('../src/server/linkProtectService.ts');
+
+  clearFilmDownloadsCache();
+  const realFetch = globalThis.fetch;
+  let errorCallbacks = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (target === 'https://ep-unit.example.com/api/api_f.php') {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as {
+        serie_id?: number;
+        saison?: number;
+        episode?: number;
+      };
+      if (payload.serie_id === 777 && payload.saison === 1 && payload.episode === 2) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            type: 'episode',
+            serie_id: 777,
+            saison_num: 1,
+            episode_num: 2,
+            count: 2,
+            downloads: [
+              {
+                id: 101,
+                filename: 'Serie.S01E02.1080p.VF.mkv',
+                quality: '1080p',
+                lang: 'VF',
+                url: 'https://cdn.example.com/s01e02-vf.mkv',
+              },
+              {
+                id: 102,
+                filename: 'Serie.S01E02.720p.VOSTFR.mkv',
+                quality: '720p',
+                lang: 'VOSTFR',
+                url: 'https://cdn.example.com/s01e02-vostfr.mkv',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      // Upstream PHP returns HTTP 400 when episode isn't in episode_downloads / series SQL
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: 'Paramètres manquants : film_id, ou episode_id, ou serie_id + saison + episode',
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const single = await fetchEpisodeDownloads(
+      { serieId: 777, saison: 1, episode: 2 },
+      { apiUrl: 'https://ep-unit.example.com/api/api_f.php', apiKey: 'ep-secret-123' },
+      () => {
+        errorCallbacks++;
+      }
+    );
+    assert.equal(single.length, 2);
+    assert.equal(single[0]?.lang, 'VF');
+    assert.equal(single[1]?.lang, 'VOSTFR');
+    assert.equal(errorCallbacks, 0);
+
+    const decrypted = decryptProtectedLink(single[0]!.protectToken);
+    assert.equal(decrypted.ok, true);
+    if (decrypted.ok) {
+      assert.equal(decrypted.data.url, 'https://cdn.example.com/s01e02-vf.mkv');
+    }
+
+    const batch = await fetchEpisodesDownloadsBatch(
+      {
+        serieId: 777,
+        episodes: [
+          { saison: 1, episode: 1 },
+          { saison: 1, episode: 2 },
+          { saison: 1, episode: 2 },
+          { saison: 1, episode: 3 },
+        ],
+      },
+      { apiUrl: 'https://ep-unit.example.com/api/api_f.php', apiKey: 'ep-secret-123' },
+      () => {
+        errorCallbacks++;
+      }
+    );
+    assert.equal(errorCallbacks, 0);
+    assert.equal(Object.keys(batch).length, 1);
+    assert.equal(batch['S1E2']?.downloads.length, 2);
+    assert.equal(batch['S1E2']?.downloads[0]?.lang, 'VF');
+    assert.equal(batch['S1E1'], undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+    clearFilmDownloadsCache();
+  }
+});
+
+
 

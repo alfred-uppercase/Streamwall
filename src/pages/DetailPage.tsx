@@ -25,6 +25,7 @@ import { TYPE_LABELS } from '../shared/types';
 import type {
   CastMember,
   Episode,
+  EpisodeDownloadAvailability,
   Item,
   ItemType,
   LockedFilmDownloadItem,
@@ -185,6 +186,10 @@ export function DetailPage() {
   const [guestAuthAlertOpen, setGuestAuthAlertOpen] = useState(false);
   const [lockedDownloadPrompt, setLockedDownloadPrompt] =
     useState<LockedFilmDownloadItem | null>(null);
+  const [episodeDownloadModal, setEpisodeDownloadModal] = useState<{
+    episode: Episode;
+    availability: EpisodeDownloadAvailability;
+  } | null>(null);
   const [reportReason, setReportReason] = useState<string>('Lien mort / ne charge pas');
   const [reportSeason, setReportSeason] = useState<number>(1);
   const [reportEpisode, setReportEpisode] = useState<number>(1);
@@ -197,6 +202,7 @@ export function DetailPage() {
     setDescExpanded(false);
     setEpisodeFilter('');
     setLockedDownloadPrompt(null);
+    setEpisodeDownloadModal(null);
   }, [type, id]);
 
   const detailQuery = useQuery({
@@ -278,6 +284,51 @@ export function DetailPage() {
     return item?.type ?? type;
   }, [item?.type, episodes.length, type]);
 
+  const seasonAvailableEpisodes = useMemo(() => {
+    const rawList = seasonsMap.get(selectedSeason) ?? episodes;
+    return rawList.filter((ep) => ep.available !== false);
+  }, [seasonsMap, selectedSeason, episodes]);
+
+  const numericSerieId = useMemo(() => {
+    if (/^\d+$/.test(id)) return Number(id);
+    if (item?.id && /^\d+$/.test(String(item.id))) return Number(item.id);
+    return 0;
+  }, [id, item?.id]);
+
+  const episodeDownloadsQuery = useQuery({
+    queryKey: [
+      'episode-downloads',
+      id,
+      selectedSeason,
+      seasonAvailableEpisodes.length,
+      isMember ? (user?.id ?? 'member') : 'guest',
+      canDownload ? 'unlocked' : 'locked',
+    ],
+    queryFn: async () => {
+      const merged: Record<string, EpisodeDownloadAvailability> = {};
+      const targets = seasonAvailableEpisodes.slice(0, 1000).map((ep) => ({
+        saison: ep.saison,
+        episode: ep.episode,
+      }));
+      for (let i = 0; i < targets.length; i += 100) {
+        const chunk = targets.slice(i, i + 100);
+        const res = await api.episodeDownloads({
+          serieId: numericSerieId,
+          episodes: chunk,
+        });
+        Object.assign(merged, res.items);
+      }
+      return { serieId: numericSerieId, items: merged };
+    },
+    enabled:
+      Boolean(item) &&
+      effectiveType !== 'film' &&
+      numericSerieId > 0 &&
+      seasonAvailableEpisodes.length > 0 &&
+      !authLoading,
+    staleTime: 60_000,
+  });
+
   const normalizedItem: Item | null = useMemo(() => {
     if (!item) return null;
     return {
@@ -341,9 +392,21 @@ export function DetailPage() {
 
   // Close modals on Escape
   useEffect(() => {
-    if (!modal && !reportModalOpen && !guestAuthAlertOpen && !lockedDownloadPrompt) return;
+    if (
+      !modal &&
+      !reportModalOpen &&
+      !guestAuthAlertOpen &&
+      !lockedDownloadPrompt &&
+      !episodeDownloadModal
+    ) {
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (episodeDownloadModal) {
+          setEpisodeDownloadModal(null);
+          return;
+        }
         if (lockedDownloadPrompt) {
           setLockedDownloadPrompt(null);
           return;
@@ -362,7 +425,14 @@ export function DetailPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [modal, reportModalOpen, guestAuthAlertOpen, lockedDownloadPrompt, setWatchingItem]);
+  }, [
+    modal,
+    reportModalOpen,
+    guestAuthAlertOpen,
+    lockedDownloadPrompt,
+    episodeDownloadModal,
+    setWatchingItem,
+  ]);
 
   function openReportModal(seasonOverride?: number, episodeOverride?: number) {
     if (!isMember) {
@@ -683,6 +753,11 @@ export function DetailPage() {
                     >
                       <Download className="size-3.5 shrink-0 text-primary" />
                       <span>{dl.filename || 'Télécharger'}</span>
+                      {dl.lang && (
+                        <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
+                          {dl.lang}
+                        </span>
+                      )}
                       {dl.quality && (
                         <span className="font-normal text-muted-foreground">· {dl.quality}</span>
                       )}
@@ -704,6 +779,11 @@ export function DetailPage() {
                       >
                         <Lock className="size-3.5 shrink-0 text-amber-400" />
                         <span>{dl.filename || 'Télécharger'}</span>
+                        {dl.lang && (
+                          <span className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                            {dl.lang}
+                          </span>
+                        )}
                         {dl.quality && (
                           <span className="font-normal text-muted-foreground">· {dl.quality}</span>
                         )}
@@ -869,22 +949,25 @@ export function DetailPage() {
                   const code = `S${ep.saison}E${ep.episode}`;
                   const isWatched = watchedSet.has(code);
                   const isAvailable = ep.available !== false;
+                  const epDownload = episodeDownloadsQuery.data?.items[code];
 
                   return (
                     <li key={`${code}-${idx}`}>
-                      <button
-                        type="button"
-                        disabled={preparingPlayer || !isAvailable}
-                        onClick={() => {
-                          if (isAvailable) void launchPlayer(ep.saison, ep.episode);
-                        }}
-                        className={`group flex w-full flex-col gap-3 p-4 text-left transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                      <div
+                        className={`group flex w-full flex-col gap-3 p-4 transition-colors sm:flex-row sm:items-center sm:justify-between ${
                           isAvailable
                             ? 'hover:bg-accent/70'
-                            : 'cursor-not-allowed bg-background/30 opacity-60'
+                            : 'bg-background/30 opacity-60'
                         }`}
                       >
-                        <div className="flex min-w-0 flex-1 items-start gap-4">
+                        <button
+                          type="button"
+                          disabled={preparingPlayer || !isAvailable}
+                          onClick={() => {
+                            if (isAvailable) void launchPlayer(ep.saison, ep.episode);
+                          }}
+                          className="flex min-w-0 flex-1 items-start gap-4 text-left disabled:cursor-not-allowed"
+                        >
                           <EpisodeStill
                             src={ep.still}
                             alt={ep.titre || `Épisode ${ep.episode}`}
@@ -926,14 +1009,45 @@ export function DetailPage() {
                               </p>
                             )}
                           </div>
-                        </div>
+                        </button>
 
                         <div className="flex shrink-0 items-center justify-end gap-2 self-end sm:self-center">
                           {isAvailable ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground transition-colors group-hover:border-primary/40 group-hover:text-primary whitespace-nowrap">
-                              <Play className="size-3.5 fill-current text-primary" />
-                              <span>Lancer</span>
-                            </span>
+                            <>
+                              <button
+                                type="button"
+                                disabled={preparingPlayer}
+                                onClick={() => void launchPlayer(ep.saison, ep.episode)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-50 whitespace-nowrap"
+                              >
+                                <Play className="size-3.5 fill-current text-primary" />
+                                <span>Lancer</span>
+                              </button>
+                              {epDownload && epDownload.count > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEpisodeDownloadModal({
+                                      episode: ep,
+                                      availability: epDownload,
+                                    })
+                                  }
+                                  title={
+                                    epDownload.downloadLocked
+                                      ? `Télécharger (${epDownload.count} lien${epDownload.count > 1 ? 's' : ''}) — Pro requis`
+                                      : `Télécharger (${epDownload.count} lien${epDownload.count > 1 ? 's' : ''} disponible${epDownload.count > 1 ? 's' : ''})`
+                                  }
+                                  aria-label={`Télécharger S${String(ep.saison).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`}
+                                  className={`inline-flex size-8 items-center justify-center rounded-lg border transition-colors ${
+                                    epDownload.downloadLocked
+                                      ? 'border-amber-500/35 bg-amber-500/10 text-amber-400 hover:border-amber-400/70 hover:bg-amber-500/20'
+                                      : 'border-border bg-background text-primary hover:border-primary/60 hover:bg-primary/10'
+                                  }`}
+                                >
+                                  <Download className="size-4" />
+                                </button>
+                              )}
+                            </>
                           ) : (
                             <span className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/50 px-3 py-1.5 text-xs font-medium text-muted-foreground whitespace-nowrap">
                               <Lock className="size-3.5" />
@@ -941,7 +1055,7 @@ export function DetailPage() {
                             </span>
                           )}
                         </div>
-                      </button>
+                      </div>
                     </li>
                   );
                 })}
@@ -1369,6 +1483,168 @@ export function DetailPage() {
                 </Link>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Episode Download Links Selection Dialog */}
+      {episodeDownloadModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="episode-download-dialog-title"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          onClick={() => setEpisodeDownloadModal(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <p className="font-mono text-xs font-semibold text-primary tabular-nums">
+                  S{String(episodeDownloadModal.episode.saison).padStart(2, '0')} · É
+                  {String(episodeDownloadModal.episode.episode).padStart(2, '0')}
+                </p>
+                <h2
+                  id="episode-download-dialog-title"
+                  className="font-display truncate text-base font-bold text-foreground"
+                >
+                  {episodeDownloadModal.episode.titre ||
+                    `Épisode ${episodeDownloadModal.episode.episode}`}
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {episodeDownloadModal.availability.count} lien
+                  {episodeDownloadModal.availability.count > 1 ? 's' : ''} de téléchargement disponible
+                  {episodeDownloadModal.availability.count > 1 ? 's' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Fermer"
+                onClick={() => setEpisodeDownloadModal(null)}
+                className="rounded-lg border border-border p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            {!episodeDownloadModal.availability.downloadLocked ? (
+              <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                {episodeDownloadModal.availability.downloads.map((dl) => {
+                  if (!dl.protectToken) return null;
+                  const protectHref = `/linprotect/${encodeURIComponent(dl.protectToken)}`;
+                  return (
+                    <a
+                      key={`ep-dl-${dl.id}-${dl.filename}-${dl.quality}-${dl.lang ?? ''}`}
+                      href={protectHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left transition-colors hover:border-primary/70 hover:bg-accent"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <Download className="size-4 shrink-0 text-primary" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold text-foreground">
+                            {dl.filename || 'Télécharger'}
+                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {dl.lang && (
+                              <span className="inline-flex items-center rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
+                                {dl.lang}
+                              </span>
+                            )}
+                            {dl.quality && (
+                              <span className="inline-flex items-center rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                {dl.quality}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
+                    </a>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {(episodeDownloadModal.availability.lockedDownloads?.length ?? 0) > 0 && (
+                  <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                    {episodeDownloadModal.availability.lockedDownloads!.map((dl) => (
+                      <div
+                        key={`ep-locked-${dl.id}-${dl.filename}-${dl.quality}-${dl.lang ?? ''}`}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-background/80 px-4 py-2.5"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <Lock className="size-3.5 shrink-0 text-amber-400" />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold text-foreground">
+                              {dl.filename || 'Télécharger'}
+                            </p>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {dl.lang && (
+                                <span className="inline-flex items-center rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                                  {dl.lang}
+                                </span>
+                              )}
+                              {dl.quality && (
+                                <span className="inline-flex items-center rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                  {dl.quality}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
+                          <Crown className="size-2.5" />
+                          <span>{freePlanAllowsDownloads && !isMember ? 'Membre' : 'Pro'}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-border bg-background/60 p-4 space-y-3">
+                  <p className="text-xs leading-relaxed text-muted-foreground whitespace-pre-line">
+                    {!isMember
+                      ? freePlanAllowsDownloads
+                        ? 'Connectez-vous à votre compte pour accéder aux liens de téléchargement de cet épisode.'
+                        : 'Téléchargement protégé par le statut Pro. Connectez-vous ou souscrivez à une offre Pro pour débloquer ces liens.'
+                      : episodeDownloadModal.availability.downloadMessage?.trim() &&
+                          episodeDownloadModal.availability.downloadMessage.trim().toLowerCase() !==
+                            'téléchargement'
+                        ? episodeDownloadModal.availability.downloadMessage.trim()
+                        : 'Le téléchargement direct est protégé et réservé aux offres Pro. Souscrivez à une offre Pro pour débloquer ces liens.'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {!isMember && (
+                      <Link
+                        to="/auth"
+                        onClick={() => setEpisodeDownloadModal(null)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-opacity ${
+                          freePlanAllowsDownloads
+                            ? 'bg-primary text-primary-foreground hover:opacity-90'
+                            : 'border border-border bg-card text-foreground hover:bg-accent'
+                        }`}
+                      >
+                        <span>Se connecter</span>
+                      </Link>
+                    )}
+                    {(!freePlanAllowsDownloads || !isMember) && proPlansAllowDownloads && (
+                      <Link
+                        to="/abonnement"
+                        onClick={() => setEpisodeDownloadModal(null)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                      >
+                        <Crown className="size-3.5" />
+                        <span>Souscrire à une offre Pro</span>
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
