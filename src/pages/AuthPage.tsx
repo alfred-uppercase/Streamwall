@@ -6,6 +6,7 @@ import {
   MailCheck,
   RefreshCw,
   Shield,
+  Tag,
   UserRound,
   XCircle,
 } from 'lucide-react';
@@ -33,6 +34,16 @@ export function AuthPage() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPromoField, setShowPromoField] = useState(() => Boolean(searchParams.get('promo')));
+  const [promoCode, setPromoCode] = useState(() =>
+    (searchParams.get('promo') ?? '').trim().toUpperCase()
+  );
+  const [promoStatus, setPromoStatus] = useState<{
+    checking: boolean;
+    valid: boolean | null;
+    message?: string;
+    planName?: string;
+  }>({ checking: false, valid: null });
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [statusError, setStatusError] = useState(false);
@@ -165,6 +176,46 @@ export function AuthPage() {
     };
   }, [username, mode, pendingCodeEmail]);
 
+  // Live promo code validation in signup mode (optional field)
+  useEffect(() => {
+    if (mode !== 'signup' || !showPromoField || pendingCodeEmail) {
+      setPromoStatus({ checking: false, valid: null });
+      return;
+    }
+    const clean = promoCode.trim().toUpperCase();
+    if (!clean) {
+      setPromoStatus({ checking: false, valid: null });
+      return;
+    }
+    let active = true;
+    setPromoStatus({ checking: true, valid: null });
+    const timer = window.setTimeout(() => {
+      api
+        .validatePromoCode(clean)
+        .then((res) => {
+          if (!active) return;
+          setPromoStatus({
+            checking: false,
+            valid: res.valid,
+            message: res.valid ? res.message : 'Code promo invalide ou a expiré',
+            planName: res.planName,
+          });
+        })
+        .catch(() => {
+          if (!active) return;
+          setPromoStatus({
+            checking: false,
+            valid: false,
+            message: 'Code promo invalide ou a expiré',
+          });
+        });
+    }, 320);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [promoCode, showPromoField, mode, pendingCodeEmail]);
+
   // Resend cooldown countdown
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -214,7 +265,39 @@ export function AuthPage() {
           setBusy(false);
           return;
         }
-        const res = await api.signup(username, email, password, securityPayload);
+        const trimmedPromo = showPromoField ? promoCode.trim().toUpperCase() : '';
+        if (trimmedPromo) {
+          if (promoStatus.valid === false) {
+            setStatusError(true);
+            setStatusMessage('Code promo invalide ou a expiré');
+            setBusy(false);
+            return;
+          }
+          if (promoStatus.valid !== true) {
+            const check = await api.validatePromoCode(trimmedPromo);
+            if (!check.valid) {
+              setPromoStatus({
+                checking: false,
+                valid: false,
+                message: 'Code promo invalide ou a expiré',
+              });
+              setStatusError(true);
+              setStatusMessage('Code promo invalide ou a expiré');
+              setBusy(false);
+              return;
+            }
+            setPromoStatus({
+              checking: false,
+              valid: true,
+              message: check.message,
+              planName: check.planName,
+            });
+          }
+        }
+        const res = await api.signup(username, email, password, {
+          ...securityPayload,
+          ...(trimmedPromo ? { promoCode: trimmedPromo } : {}),
+        });
         if (res.requiresCode) {
           setPendingKind('signup');
           setPendingCodeEmail(res.email || email.trim().toLowerCase());
@@ -232,7 +315,11 @@ export function AuthPage() {
           void refreshCaptcha();
         } else {
           setSession(res.token, res.user);
-          toast.success(`Bienvenue sur ${siteName}, ${res.user.username} !`);
+          toast.success(
+            res.promoActivated
+              ? `Bienvenue sur ${siteName}, ${res.user.username} ! Offre « ${res.promoActivated.planName} » activée.`
+              : `Bienvenue sur ${siteName}, ${res.user.username} !`
+          );
           navigate('/', { replace: true });
         }
       } else {
@@ -258,7 +345,11 @@ export function AuthPage() {
     try {
       const res = await api.verifySignupCode(pendingCodeEmail, codeToVerify);
       setSession(res.token, res.user);
-      toast.success(`Compte vérifié ! Bienvenue sur ${siteName}, ${res.user.username}.`);
+      toast.success(
+        res.promoActivated
+          ? `Compte vérifié et offre « ${res.promoActivated.planName} » activée !`
+          : `Compte vérifié ! Bienvenue sur ${siteName}, ${res.user.username}.`
+      );
       navigate('/', { replace: true });
     } catch (err) {
       setStatusError(true);
@@ -594,6 +685,72 @@ export function AuthPage() {
               </label>
             )}
 
+            {mode === 'signup' && (
+              <div className="space-y-2">
+                {!showPromoField ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowPromoField(true)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+                  >
+                    <Tag className="size-3.5" />
+                    <span>Un code promo ?</span>
+                  </button>
+                ) : (
+                  <div className="space-y-1.5 rounded-lg border border-border bg-background/60 p-3">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <label htmlFor="signup-promo-code" className="font-medium text-foreground">
+                        Code promo (optionnel)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPromoField(false);
+                          setPromoCode('');
+                          setPromoStatus({ checking: false, valid: null });
+                        }}
+                        className="text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        Masquer
+                      </button>
+                    </div>
+                    <input
+                      id="signup-promo-code"
+                      type="text"
+                      value={promoCode}
+                      onChange={(e) =>
+                        setPromoCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))
+                      }
+                      maxLength={32}
+                      placeholder="Saisir un code promo"
+                      className={`w-full rounded-lg border-2 bg-background px-3.5 py-2 font-mono text-sm uppercase text-foreground transition-colors focus:outline-none ${
+                        promoStatus.valid === true
+                          ? 'border-emerald-500 focus:border-emerald-500'
+                          : promoStatus.valid === false
+                            ? 'border-destructive focus:border-destructive'
+                            : 'border-input focus:border-primary'
+                      }`}
+                    />
+                    {promoStatus.checking ? (
+                      <p className="text-[11px] text-muted-foreground">Vérification…</p>
+                    ) : promoStatus.valid === true ? (
+                      <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-500">
+                        <CheckCircle2 className="size-3.5 shrink-0" />
+                        <span>
+                          {promoStatus.message} — activée après validation par email.
+                        </span>
+                      </p>
+                    ) : promoStatus.valid === false ? (
+                      <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-destructive">
+                        <XCircle className="size-3.5 shrink-0" />
+                        <span>Code promo invalide ou a expiré</span>
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            )}
+
             <CaptchaChallenge
               svgDataUri={captchaSvg}
               loading={captchaLoading}
@@ -610,7 +767,11 @@ export function AuthPage() {
               disabled={
                 busy ||
                 captchaAnswer.trim().length < 4 ||
-                (mode === 'signup' && usernameStatus.available === false)
+                (mode === 'signup' && usernameStatus.available === false) ||
+                (mode === 'signup' &&
+                  showPromoField &&
+                  promoCode.trim().length > 0 &&
+                  (promoStatus.checking || promoStatus.valid === false))
               }
               className="w-full rounded-lg bg-primary py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
             >

@@ -13,6 +13,8 @@ import {
   type PaymentOrder,
   type PlanTier,
   type PlayerTemplates,
+  type PromoCodeRecord,
+  type PromoCodeValidationResult,
   type QueuedSubscription,
   type SubscriptionPlan,
   type UserSubscription,
@@ -52,6 +54,8 @@ interface BillingDatabase {
   themes: Record<string, UserThemePreference>;
   userDirectory?: Record<string, { email: string; username: string }>;
   bannedUsers?: Record<string, BanRecord>;
+  promoCodes?: PromoCodeRecord[];
+  promoRedemptions?: Record<string, string[]>;
   cryptoGateApiKey?: string;
   cryptoGateWebhookSecret?: string;
   config: {
@@ -147,6 +151,8 @@ function createSeedBillingDb(): BillingDatabase {
     orders: [],
     avatars: {},
     themes: {},
+    promoCodes: [],
+    promoRedemptions: {},
     config: {
       cryptoGateEnabled: true,
       manualPaymentEnabled: true,
@@ -200,6 +206,8 @@ function loadBillingDb(): BillingDatabase {
       themes: parsed.themes ?? {},
       userDirectory: parsed.userDirectory ?? {},
       bannedUsers: parsed.bannedUsers ?? {},
+      promoCodes: Array.isArray(parsed.promoCodes) ? parsed.promoCodes : [],
+      promoRedemptions: parsed.promoRedemptions ?? {},
     };
     if (migrated) saveBillingDb(loaded);
     return loaded;
@@ -1410,3 +1418,269 @@ export function setUserTheme(
   saveBillingDb(billingDb);
   return clean;
 }
+
+const PROMO_CODE_RE = /^[A-Z0-9_-]{3,32}$/;
+
+export function normalizePromoCode(raw: string): string {
+  return String(raw || '').trim().toUpperCase();
+}
+
+export function listPromoCodes(): PromoCodeRecord[] {
+  const list = Array.isArray(billingDb.promoCodes) ? billingDb.promoCodes : [];
+  return [...list]
+    .map((p) => {
+      const plan = billingDb.plans.find((pl) => pl.id === p.planId);
+      return {
+        ...p,
+        planName: plan?.name ?? p.planName ?? p.planId,
+      };
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export function upsertPromoCode(input: {
+  id?: string;
+  code: string;
+  planId: string;
+  durationDays?: number | null;
+  maxUses?: number | null;
+  expiresAt?: string | null;
+  active?: boolean;
+  description?: string;
+}): { promo?: PromoCodeRecord; error?: string } {
+  const cleanCode = normalizePromoCode(input.code);
+  if (!PROMO_CODE_RE.test(cleanCode)) {
+    return {
+      error:
+        'Le code promo doit contenir entre 3 et 32 caractères (lettres, chiffres, - ou _).',
+    };
+  }
+
+  const planId = String(input.planId || '').trim();
+  const plan = billingDb.plans.find((p) => p.id === planId);
+  if (!plan) {
+    return { error: 'Offre liée introuvable.' };
+  }
+
+  const promoList = Array.isArray(billingDb.promoCodes) ? billingDb.promoCodes : [];
+  const editingId = input.id ? String(input.id).trim() : '';
+  const duplicate = promoList.find(
+    (p) => p.code.toUpperCase() === cleanCode && (!editingId || p.id !== editingId)
+  );
+  if (duplicate) {
+    return { error: `Le code promo « ${cleanCode} » existe déjà.` };
+  }
+
+  let normalizedDuration: number | null = null;
+  if (
+    input.durationDays !== undefined &&
+    input.durationDays !== null &&
+    Number.isFinite(Number(input.durationDays))
+  ) {
+    const d = Math.round(Number(input.durationDays));
+    if (d < 0 || d > 36500) {
+      return { error: 'La durée personnalisée doit être comprise entre 0 et 36500 jours.' };
+    }
+    normalizedDuration = d;
+  }
+
+  let normalizedMaxUses: number | null = null;
+  if (
+    input.maxUses !== undefined &&
+    input.maxUses !== null &&
+    Number.isFinite(Number(input.maxUses))
+  ) {
+    const m = Math.round(Number(input.maxUses));
+    if (m < 1 || m > 1_000_000) {
+      return { error: 'Le nombre maximal d’utilisations doit être au moins égal à 1.' };
+    }
+    normalizedMaxUses = m;
+  }
+
+  let normalizedExpiresAt: string | null = null;
+  if (input.expiresAt && String(input.expiresAt).trim()) {
+    const parsed = new Date(String(input.expiresAt).trim());
+    if (Number.isNaN(parsed.getTime())) {
+      return { error: 'Date d’expiration invalide.' };
+    }
+    normalizedExpiresAt = parsed.toISOString();
+  }
+
+  const nowIso = new Date().toISOString();
+  const description = String(input.description ?? '').trim().slice(0, 160);
+  const existingIdx = editingId ? promoList.findIndex((p) => p.id === editingId) : -1;
+
+  if (existingIdx >= 0) {
+    const prev = promoList[existingIdx];
+    const updated: PromoCodeRecord = {
+      ...prev,
+      code: cleanCode,
+      planId: plan.id,
+      planName: plan.name,
+      durationDays: normalizedDuration,
+      maxUses: normalizedMaxUses,
+      expiresAt: normalizedExpiresAt,
+      active: input.active !== undefined ? Boolean(input.active) : prev.active,
+      description,
+      updatedAt: nowIso,
+    };
+    promoList[existingIdx] = updated;
+    billingDb.promoCodes = promoList;
+    saveBillingDb(billingDb);
+    return { promo: updated };
+  }
+
+  const created: PromoCodeRecord = {
+    id: `promo_${crypto.randomBytes(5).toString('hex')}`,
+    code: cleanCode,
+    planId: plan.id,
+    planName: plan.name,
+    durationDays: normalizedDuration,
+    maxUses: normalizedMaxUses,
+    usedCount: 0,
+    expiresAt: normalizedExpiresAt,
+    active: input.active !== false,
+    description,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  promoList.push(created);
+  billingDb.promoCodes = promoList;
+  saveBillingDb(billingDb);
+  return { promo: created };
+}
+
+export function deletePromoCode(id: string): { ok: boolean; error?: string } {
+  const promoList = Array.isArray(billingDb.promoCodes) ? billingDb.promoCodes : [];
+  const idx = promoList.findIndex((p) => p.id === id);
+  if (idx < 0) {
+    return { ok: false, error: 'Code promo introuvable.' };
+  }
+  promoList.splice(idx, 1);
+  billingDb.promoCodes = promoList;
+  if (billingDb.promoRedemptions && billingDb.promoRedemptions[id]) {
+    delete billingDb.promoRedemptions[id];
+  }
+  saveBillingDb(billingDb);
+  return { ok: true };
+}
+
+export function validatePromoCode(
+  rawCode: string,
+  userHint?: { userId?: string; email?: string }
+): PromoCodeValidationResult & { promo?: PromoCodeRecord; plan?: SubscriptionPlan } {
+  const cleanCode = normalizePromoCode(rawCode);
+  if (!PROMO_CODE_RE.test(cleanCode)) {
+    return { valid: false, message: 'Code promo invalide ou a expiré' };
+  }
+
+  const promoList = Array.isArray(billingDb.promoCodes) ? billingDb.promoCodes : [];
+  const promo = promoList.find((p) => p.code.toUpperCase() === cleanCode);
+  if (!promo || !promo.active) {
+    return { valid: false, message: 'Code promo invalide ou a expiré' };
+  }
+
+  const plan = billingDb.plans.find((pl) => pl.id === promo.planId);
+  if (!plan || !plan.active) {
+    return { valid: false, message: 'Code promo invalide ou a expiré' };
+  }
+
+  if (promo.expiresAt) {
+    const expMs = new Date(promo.expiresAt).getTime();
+    if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+      return { valid: false, message: 'Code promo invalide ou a expiré' };
+    }
+  }
+
+  if (promo.maxUses !== null && promo.usedCount >= promo.maxUses) {
+    return { valid: false, message: 'Code promo invalide ou a expiré' };
+  }
+
+  if (userHint) {
+    const redeemed = billingDb.promoRedemptions?.[promo.id] ?? [];
+    const uidKey = userHint.userId ? `uid:${userHint.userId}` : '';
+    const emailKey = userHint.email ? `email:${userHint.email.trim().toLowerCase()}` : '';
+    if ((uidKey && redeemed.includes(uidKey)) || (emailKey && redeemed.includes(emailKey))) {
+      return { valid: false, message: 'Code promo invalide ou a expiré' };
+    }
+  }
+
+  const effectiveDays =
+    promo.durationDays !== null && promo.durationDays !== undefined
+      ? promo.durationDays
+      : plan.durationDays;
+
+  return {
+    valid: true,
+    code: promo.code,
+    planId: plan.id,
+    planName: plan.name,
+    durationDays: effectiveDays,
+    message:
+      effectiveDays > 0
+        ? `Code valide : offre « ${plan.name} » (${effectiveDays} jours)`
+        : `Code valide : offre « ${plan.name} » (illimitée)`,
+    promo,
+    plan,
+  };
+}
+
+export function redeemPromoCodeForUser(params: {
+  code: string;
+  userId: string;
+  email?: string;
+  username?: string;
+  appUrl?: string;
+}): {
+  ok: boolean;
+  code?: string;
+  planName?: string;
+  subscription?: UserSubscription;
+  error?: string;
+} {
+  const check = validatePromoCode(params.code, {
+    userId: params.userId,
+    email: params.email,
+  });
+  if (!check.valid || !check.promo || !check.plan) {
+    return { ok: false, error: check.message };
+  }
+
+  const promo = check.promo;
+  const redemptions = billingDb.promoRedemptions ?? {};
+  const list = Array.isArray(redemptions[promo.id]) ? [...redemptions[promo.id]] : [];
+  if (params.userId) {
+    list.push(`uid:${params.userId}`);
+  }
+  if (params.email) {
+    list.push(`email:${params.email.trim().toLowerCase()}`);
+  }
+  redemptions[promo.id] = Array.from(new Set(list));
+  billingDb.promoRedemptions = redemptions;
+
+  promo.usedCount += 1;
+  promo.updatedAt = new Date().toISOString();
+
+  const subscription = assignUserPlan({
+    userId: params.userId,
+    planId: check.plan.id,
+    durationDays:
+      promo.durationDays !== null && promo.durationDays !== undefined
+        ? promo.durationDays
+        : undefined,
+    source: 'promo_code',
+    stackDuration: true,
+    userEmail: params.email,
+    username: params.username,
+    appUrl: params.appUrl,
+  });
+
+  saveBillingDb(billingDb);
+  return {
+    ok: true,
+    code: promo.code,
+    planName: check.plan.name,
+    subscription,
+  };
+}
+

@@ -11,7 +11,9 @@ import {
   EyeOff,
   KeyRound,
   Plus,
+  RefreshCw,
   ShieldCheck,
+  Tag,
   Trash2,
   Wallet,
   XCircle,
@@ -24,6 +26,7 @@ import {
   type BillingCycle,
   type PaymentOrder,
   type PlanTier,
+  type PromoCodeRecord,
   type SubscriptionPlan,
 } from '../shared/types';
 import { api } from '../lib/client';
@@ -85,6 +88,46 @@ function planToDraft(plan: SubscriptionPlan): PlanDraft {
   };
 }
 
+interface PromoDraft {
+  id?: string;
+  code: string;
+  planId: string;
+  durationDays: string;
+  maxUses: string;
+  expiresAtLocal: string;
+  active: boolean;
+  description: string;
+}
+
+function toDatetimeLocalValue(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function generateRandomPromoCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = 'SW-';
+  for (let i = 0; i < 6; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+function emptyPromoDraft(defaultPlanId: string): PromoDraft {
+  return {
+    code: '',
+    planId: defaultPlanId,
+    durationDays: '',
+    maxUses: '',
+    expiresAtLocal: '',
+    active: true,
+    description: '',
+  };
+}
+
 export function AdminBillingTab() {
   const queryClient = useQueryClient();
   const billingQuery = useQuery({
@@ -99,6 +142,7 @@ export function AdminBillingTab() {
   const embedBase = (settingsQuery.data?.embedProvider || 'https://streamwall.behoririka.mg').replace(/\/+$/, '');
 
   const [draft, setDraft] = useState<PlanDraft | null>(null);
+  const [promoDraft, setPromoDraft] = useState<PromoDraft>(() => emptyPromoDraft('pro'));
   const [configEdit, setConfigEdit] = useState<Partial<BillingConfig>>({});
   const [orderFilter, setOrderFilter] = useState<'all' | 'pending' | 'paid' | 'rejected'>('all');
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -106,6 +150,7 @@ export function AdminBillingTab() {
   const [showApiKey, setShowApiKey] = useState(false);
 
   const plans = billingQuery.data?.plans ?? [];
+  const promoCodes = billingQuery.data?.promoCodes ?? [];
   const baseConfig = billingQuery.data?.config;
   const secretsStatus = billingQuery.data?.secrets;
   const mergedConfig: BillingConfig | null = baseConfig ? { ...baseConfig, ...configEdit } : null;
@@ -113,7 +158,11 @@ export function AdminBillingTab() {
 
   useEffect(() => {
     if (!draft && plans.length > 0) {
-      setDraft(planToDraft(plans.find((p) => p.tier === 'pro') ?? plans[0]));
+      const preferred = plans.find((p) => p.tier === 'pro') ?? plans[0];
+      setDraft(planToDraft(preferred));
+      setPromoDraft((prev) =>
+        plans.some((p) => p.id === prev.planId) ? prev : { ...prev, planId: preferred.id }
+      );
     }
   }, [plans, draft]);
 
@@ -234,6 +283,65 @@ export function AdminBillingTab() {
       );
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Action impossible.'),
+  });
+
+  const defaultPromoPlanId = (plans.find((p) => p.tier === 'pro') ?? plans[0])?.id || 'pro';
+
+  const savePromoMutation = useMutation({
+    mutationFn: (pd: PromoDraft) => {
+      const parsedExpires = pd.expiresAtLocal.trim()
+        ? new Date(pd.expiresAtLocal.trim()).toISOString()
+        : null;
+      return api.adminSavePromoCode({
+        id: pd.id,
+        code: pd.code.trim().toUpperCase(),
+        planId: pd.planId || defaultPromoPlanId,
+        durationDays: pd.durationDays.trim() !== '' ? Number(pd.durationDays) : null,
+        maxUses: pd.maxUses.trim() !== '' ? Number(pd.maxUses) : null,
+        expiresAt: parsedExpires,
+        active: pd.active,
+        description: pd.description.trim(),
+      });
+    },
+    onSuccess: (res) => {
+      setPromoDraft(emptyPromoDraft(defaultPromoPlanId));
+      void queryClient.invalidateQueries({ queryKey: ['admin-billing'] });
+      toast.success(`Code promo « ${res.promo.code} » enregistré.`);
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Erreur d’enregistrement.'),
+  });
+
+  const togglePromoActiveMutation = useMutation({
+    mutationFn: (promo: PromoCodeRecord) =>
+      api.adminSavePromoCode({
+        id: promo.id,
+        code: promo.code,
+        planId: promo.planId,
+        durationDays: promo.durationDays,
+        maxUses: promo.maxUses,
+        expiresAt: promo.expiresAt,
+        active: !promo.active,
+        description: promo.description ?? '',
+      }),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-billing'] });
+      toast.success(
+        `Code « ${res.promo.code} » ${res.promo.active ? 'activé' : 'désactivé'}.`
+      );
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Mise à jour impossible.'),
+  });
+
+  const deletePromoMutation = useMutation({
+    mutationFn: (promoId: string) => api.adminDeletePromoCode(promoId),
+    onSuccess: (_res, deletedId) => {
+      if (promoDraft.id === deletedId) {
+        setPromoDraft(emptyPromoDraft(defaultPromoPlanId));
+      }
+      void queryClient.invalidateQueries({ queryKey: ['admin-billing'] });
+      toast.success('Code promo supprimé.');
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Suppression impossible.'),
   });
 
   const filteredOrders = orders.filter((o) => (orderFilter === 'all' ? true : o.status === orderFilter));
@@ -629,6 +737,311 @@ export function AdminBillingTab() {
           )}
         </section>
       </div>
+
+      {/* 1b. Promo Codes at Signup */}
+      <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+          <div>
+            <h2 className="flex items-center gap-2 font-display text-xl font-semibold text-foreground">
+              <Tag className="size-5 text-primary" />
+              <span>Codes promo à l’inscription</span>
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Créez des codes liés à une offre. L’utilisateur saisit le code lors de l’inscription (optionnel) et l’offre s’active automatiquement après validation de son email.
+            </p>
+          </div>
+          {promoDraft.id && (
+            <button
+              type="button"
+              onClick={() => setPromoDraft(emptyPromoDraft(defaultPromoPlanId))}
+              className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              Nouveau code
+            </button>
+          )}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            savePromoMutation.mutate(promoDraft);
+          }}
+          className="grid gap-4 rounded-xl border border-border bg-background/60 p-4 md:grid-cols-12"
+        >
+          <div className="md:col-span-3 text-xs">
+            <span className="mb-1 block font-medium text-foreground">Code promo</span>
+            <div className="flex items-center gap-1.5">
+              <input
+                required
+                minLength={3}
+                maxLength={32}
+                value={promoDraft.code}
+                onChange={(e) =>
+                  setPromoDraft((prev) => ({
+                    ...prev,
+                    code: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
+                  }))
+                }
+                placeholder="ex. BIENVENUE"
+                className="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm uppercase text-foreground focus:border-primary focus:outline-none"
+              />
+              <button
+                type="button"
+                title="Générer un code aléatoire"
+                onClick={() =>
+                  setPromoDraft((prev) => ({ ...prev, code: generateRandomPromoCode() }))
+                }
+                className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <RefreshCw className="size-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="md:col-span-3 text-xs">
+            <span className="mb-1 block font-medium text-foreground">Offre liée</span>
+            <ThemedSelect
+              value={promoDraft.planId || defaultPromoPlanId}
+              onChange={(val) => setPromoDraft((prev) => ({ ...prev, planId: val }))}
+              options={plans.map((p) => ({
+                value: p.id,
+                label:
+                  p.tier === 'free'
+                    ? `${p.name} (Gratuit)`
+                    : `${p.name} (${p.durationDays > 0 ? `${p.durationDays}j` : '∞'})`,
+              }))}
+              ariaLabel="Offre liée au code promo"
+              className="w-full"
+            />
+          </div>
+
+          <label className="md:col-span-2 block text-xs">
+            <span className="mb-1 block font-medium text-foreground">Durée (jours)</span>
+            <input
+              type="number"
+              min={0}
+              max={36500}
+              value={promoDraft.durationDays}
+              onChange={(e) =>
+                setPromoDraft((prev) => ({ ...prev, durationDays: e.target.value }))
+              }
+              placeholder="Selon l’offre"
+              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground tabular-nums focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="md:col-span-2 block text-xs">
+            <span className="mb-1 block font-medium text-foreground">Max utilisations</span>
+            <input
+              type="number"
+              min={1}
+              max={1000000}
+              value={promoDraft.maxUses}
+              onChange={(e) => setPromoDraft((prev) => ({ ...prev, maxUses: e.target.value }))}
+              placeholder="Illimité"
+              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground tabular-nums focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="md:col-span-2 block text-xs">
+            <span className="mb-1 block font-medium text-foreground">Expiration (optionnel)</span>
+            <input
+              type="datetime-local"
+              value={promoDraft.expiresAtLocal}
+              onChange={(e) =>
+                setPromoDraft((prev) => ({ ...prev, expiresAtLocal: e.target.value }))
+              }
+              className="w-full rounded-lg border border-input bg-background px-2.5 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="md:col-span-7 block text-xs">
+            <span className="mb-1 block font-medium text-foreground">Note interne (optionnelle)</span>
+            <input
+              maxLength={160}
+              value={promoDraft.description}
+              onChange={(e) =>
+                setPromoDraft((prev) => ({ ...prev, description: e.target.value }))
+              }
+              placeholder="ex. Campagne lancement Discord"
+              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <div className="md:col-span-5 flex flex-wrap items-end justify-end gap-3">
+            <label className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={promoDraft.active}
+                onChange={(e) =>
+                  setPromoDraft((prev) => ({ ...prev, active: e.target.checked }))
+                }
+                className="size-4 accent-primary"
+              />
+              <span>Actif</span>
+            </label>
+
+            {promoDraft.id && (
+              <button
+                type="button"
+                onClick={() => setPromoDraft(emptyPromoDraft(defaultPromoPlanId))}
+                className="rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
+              >
+                Annuler
+              </button>
+            )}
+
+            <button
+              type="submit"
+              disabled={savePromoMutation.isPending || promoDraft.code.trim().length < 3}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Plus className="size-3.5" />
+              <span>
+                {savePromoMutation.isPending
+                  ? 'Enregistrement…'
+                  : promoDraft.id
+                    ? 'Mettre à jour'
+                    : 'Créer le code'}
+              </span>
+            </button>
+          </div>
+        </form>
+
+        {promoCodes.length === 0 ? (
+          <p className="py-2 text-sm text-muted-foreground">
+            Aucun code promo créé pour le moment.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-border text-xs text-muted-foreground">
+                <tr>
+                  <th className="py-2.5 pr-4 font-medium">Code</th>
+                  <th className="py-2.5 px-4 font-medium">Offre liée</th>
+                  <th className="py-2.5 px-4 font-medium">Durée</th>
+                  <th className="py-2.5 px-4 font-medium">Utilisations</th>
+                  <th className="py-2.5 px-4 font-medium">Expiration</th>
+                  <th className="py-2.5 px-4 font-medium">Statut</th>
+                  <th className="py-2.5 pl-4 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {promoCodes.map((promo) => {
+                  const isExpired =
+                    Boolean(promo.expiresAt) &&
+                    new Date(promo.expiresAt!).getTime() <= Date.now();
+                  const isExhausted =
+                    promo.maxUses !== null && promo.usedCount >= promo.maxUses;
+                  const statusLabel = !promo.active
+                    ? 'Inactif'
+                    : isExpired
+                      ? 'Expiré'
+                      : isExhausted
+                        ? 'Épuisé'
+                        : 'Actif';
+                  const statusClass =
+                    statusLabel === 'Actif'
+                      ? 'text-emerald-400'
+                      : statusLabel === 'Inactif'
+                        ? 'text-muted-foreground'
+                        : 'text-rose-400';
+
+                  return (
+                    <tr key={promo.id} className="hover:bg-accent/40">
+                      <td className="py-3 pr-4">
+                        <div className="flex items-center gap-2">
+                          <code className="rounded bg-background px-2 py-1 font-mono text-xs font-semibold text-foreground border border-border">
+                            {promo.code}
+                          </code>
+                          <button
+                            type="button"
+                            title="Copier le code"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(promo.code);
+                              toast.success(`Code « ${promo.code} » copié`);
+                            }}
+                            className="text-muted-foreground hover:text-foreground"
+                          >
+                            <Copy className="size-3.5" />
+                          </button>
+                        </div>
+                        {promo.description && (
+                          <p className="mt-1 text-[11px] text-muted-foreground">
+                            {promo.description}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-medium text-foreground">{promo.planName}</td>
+                      <td className="py-3 px-4 text-xs text-muted-foreground tabular-nums">
+                        {promo.durationDays === null
+                          ? 'Par défaut'
+                          : promo.durationDays === 0
+                            ? 'Illimitée'
+                            : `${promo.durationDays}j`}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-foreground tabular-nums">
+                        {promo.usedCount} / {promo.maxUses === null ? '∞' : promo.maxUses}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                        {promo.expiresAt
+                          ? new Date(promo.expiresAt).toLocaleString('fr-FR', {
+                              dateStyle: 'short',
+                              timeStyle: 'short',
+                            })
+                          : 'Sans limite'}
+                      </td>
+                      <td className={`py-3 px-4 text-xs font-semibold whitespace-nowrap ${statusClass}`}>
+                        {statusLabel}
+                      </td>
+                      <td className="py-3 pl-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={togglePromoActiveMutation.isPending}
+                            onClick={() => togglePromoActiveMutation.mutate(promo)}
+                            className="rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+                          >
+                            {promo.active ? 'Désactiver' : 'Activer'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPromoDraft({
+                                id: promo.id,
+                                code: promo.code,
+                                planId: promo.planId,
+                                durationDays:
+                                  promo.durationDays !== null ? String(promo.durationDays) : '',
+                                maxUses: promo.maxUses !== null ? String(promo.maxUses) : '',
+                                expiresAtLocal: toDatetimeLocalValue(promo.expiresAt),
+                                active: promo.active,
+                                description: promo.description ?? '',
+                              })
+                            }
+                            className="rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+                          >
+                            Modifier
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Supprimer ${promo.code}`}
+                            disabled={deletePromoMutation.isPending}
+                            onClick={() => deletePromoMutation.mutate(promo.id)}
+                            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-destructive"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* 2. Payment Gateways Configuration */}
       {mergedConfig && (

@@ -2516,3 +2516,149 @@ test('Pinoy module settings propagate live to /api/pinoy/* and /api/admin/home-s
   }
 });
 
+test('Admin promo codes CRUD, public validation, and signup promo code verification work end-to-end', async () => {
+  const { peekCaptchaAnswerForTest, resetRateLimitsForTest } = await import(
+    '../src/server/security.ts'
+  );
+  resetRateLimitsForTest();
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const memberAuth = (await memberLogin.json()) as { token: string };
+
+  // Non-admin cannot create promo codes
+  const memberCreateRes = await fetch(`${baseUrl}/api/admin/billing/promo-codes`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${memberAuth.token}`,
+    },
+    body: JSON.stringify({ code: 'HACKPRO', planId: 'pro' }),
+  });
+  assert.equal(memberCreateRes.status, 403);
+
+  // Admin creates promo code linked to pro
+  const codeName = `PROMO${Date.now().toString().slice(-6)}`;
+  const createRes = await fetch(`${baseUrl}/api/admin/billing/promo-codes`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({
+      code: codeName,
+      planId: 'pro',
+      durationDays: 21,
+      maxUses: 1,
+      active: true,
+      description: 'Test promo',
+    }),
+  });
+  assert.equal(createRes.status, 200);
+  const createdJson = (await createRes.json()) as { promo: { id: string; code: string } };
+  assert.equal(createdJson.promo.code, codeName);
+
+  try {
+    // Public validation succeeds for valid code and rejects invalid/expired code
+    const validRes = await fetch(`${baseUrl}/api/billing/promo-codes/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: codeName.toLowerCase() }),
+    });
+    assert.equal(validRes.status, 200);
+    const validJson = (await validRes.json()) as {
+      valid: boolean;
+      planName?: string;
+      durationDays?: number;
+    };
+    assert.equal(validJson.valid, true);
+    assert.equal(validJson.planName, 'Pro Mensuel');
+    assert.equal(validJson.durationDays, 21);
+
+    const invalidRes = await fetch(`${baseUrl}/api/billing/promo-codes/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'EXPIREDORBAD' }),
+    });
+    assert.equal(invalidRes.status, 200);
+    const invalidJson = (await invalidRes.json()) as { valid: boolean; message: string };
+    assert.equal(invalidJson.valid, false);
+    assert.equal(invalidJson.message, 'Code promo invalide ou a expiré');
+
+    // Helper to get solved captcha
+    const solveCap = async () => {
+      const capRes = await fetch(`${baseUrl}/api/auth/captcha`);
+      const cap = (await capRes.json()) as { captchaToken: string };
+      return {
+        captchaToken: cap.captchaToken,
+        captchaAnswer: peekCaptchaAnswerForTest(cap.captchaToken)!,
+      };
+    };
+
+    // Signup with invalid promo code is rejected with 400
+    const badSignupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: `badpromo${Date.now().toString().slice(-5)}`,
+        email: `badpromo-${Date.now()}@example.com`,
+        password: 'Password123!',
+        promoCode: 'INVALID999',
+        ...(await solveCap()),
+      }),
+    });
+    assert.equal(badSignupRes.status, 400);
+
+    // Signup with valid promo code (local dev without SMTP) creates user with Pro activated
+    const okEmail = `goodpromo-${Date.now()}@example.com`;
+    const okSignupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: `goodpromo${Date.now().toString().slice(-5)}`,
+        email: okEmail,
+        password: 'Password123!',
+        promoCode: codeName,
+        ...(await solveCap()),
+      }),
+    });
+    assert.equal(okSignupRes.status, 200);
+    const okSignupJson = (await okSignupRes.json()) as {
+      user: { isPro: boolean; subscription?: { source: string } };
+      promoActivated?: { code: string; planName: string };
+    };
+    assert.equal(okSignupJson.user.isPro, true);
+    assert.equal(okSignupJson.user.subscription?.source, 'promo_code');
+    assert.equal(okSignupJson.promoActivated?.code, codeName);
+
+    // Because maxUses was 1, validating the promo again now fails
+    const exhaustedRes = await fetch(`${baseUrl}/api/billing/promo-codes/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: codeName }),
+    });
+    const exhaustedJson = (await exhaustedRes.json()) as { valid: boolean };
+    assert.equal(exhaustedJson.valid, false);
+  } finally {
+    const delRes = await fetch(
+      `${baseUrl}/api/admin/billing/promo-codes/${encodeURIComponent(createdJson.promo.id)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminAuth.token}` },
+      }
+    );
+    assert.equal(delRes.status, 200);
+  }
+});
+
+

@@ -1246,3 +1246,193 @@ test('homeSectionsStore enforces 18-item max, sanitizes posters, orders sections
   }
 });
 
+test('billingStore manages promo codes, enforces limits/expiry, and activates linked offer on redemption', async () => {
+  const {
+    deletePromoCode,
+    getUserSubscription,
+    listPromoCodes,
+    redeemPromoCodeForUser,
+    upsertPromoCode,
+    validatePromoCode,
+  } = await import('../src/server/billingStore.ts');
+
+  // Create active promo linked to Pro plan with maxUses = 1 and custom 14-day duration
+  const created = upsertPromoCode({
+    code: 'launch14',
+    planId: 'pro',
+    durationDays: 14,
+    maxUses: 1,
+    active: true,
+    description: 'Offre lancement',
+  });
+  assert.ok(created.promo);
+  assert.equal(created.promo.code, 'LAUNCH14');
+  assert.equal(created.promo.planId, 'pro');
+  assert.equal(listPromoCodes().some((p) => p.id === created.promo!.id), true);
+
+  // Validation succeeds for valid code
+  const okCheck = validatePromoCode('launch14');
+  assert.equal(okCheck.valid, true);
+  assert.equal(okCheck.planName, 'Pro Mensuel');
+  assert.equal(okCheck.durationDays, 14);
+
+  // Expired promo code fails validation
+  const expiredPromo = upsertPromoCode({
+    code: 'OLDEXP',
+    planId: 'pro',
+    expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    active: true,
+  });
+  assert.ok(expiredPromo.promo);
+  const expCheck = validatePromoCode('OLDEXP');
+  assert.equal(expCheck.valid, false);
+  assert.equal(expCheck.message, 'Code promo invalide ou a expiré');
+
+  // Inactive promo code fails validation
+  const inactivePromo = upsertPromoCode({
+    code: 'OFFCODE',
+    planId: 'pro',
+    active: false,
+  });
+  assert.ok(inactivePromo.promo);
+  assert.equal(validatePromoCode('OFFCODE').valid, false);
+
+  // Redeem LAUNCH14 for user A -> activates Pro for 14 days
+  const userA = `promo-user-a-${Date.now()}`;
+  const redeemA = redeemPromoCodeForUser({
+    code: 'launch14',
+    userId: userA,
+    email: 'a@example.com',
+    username: 'usera',
+  });
+  assert.equal(redeemA.ok, true);
+  assert.equal(redeemA.planName, 'Pro Mensuel');
+  const subA = getUserSubscription(userA);
+  assert.equal(subA.tier, 'pro');
+  assert.equal(subA.source, 'promo_code');
+
+  // maxUses = 1 exhausted -> validation and second redemption fail
+  assert.equal(validatePromoCode('LAUNCH14').valid, false);
+  const userB = `promo-user-b-${Date.now()}`;
+  const redeemB = redeemPromoCodeForUser({
+    code: 'LAUNCH14',
+    userId: userB,
+    email: 'b@example.com',
+    username: 'userb',
+  });
+  assert.equal(redeemB.ok, false);
+
+  // Cleanup created promo codes
+  assert.equal(deletePromoCode(created.promo.id).ok, true);
+  assert.equal(deletePromoCode(expiredPromo.promo.id).ok, true);
+  assert.equal(deletePromoCode(inactivePromo.promo.id).ok, true);
+});
+
+test('enrichDetailWithTmdb keeps anime seasons and episodes directly from upstream API without TMDB mixing', async () => {
+  const { clearTmdbCache, enrichDetailWithTmdb } = await import('../src/server/tmdbService.ts');
+  clearTmdbCache();
+
+  const realFetch = globalThis.fetch;
+  let fetchedSeasonEndpoint = false;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/season/')) {
+      fetchedSeasonEndpoint = true;
+    }
+    if (url.includes('api.themoviedb.org/3/tv/46260')) {
+      return new Response(
+        JSON.stringify({
+          id: 46260,
+          overview: 'Naruto overview TMDB',
+          vote_average: 8.4,
+          vote_count: 5000,
+          videos: { results: [{ key: 'QczGoCmX-pI', site: 'YouTube', type: 'Trailer', official: true }] },
+          seasons: [
+            { season_number: 1, name: 'Saison 1 TMDB', episode_count: 57, air_date: '2002-10-03', poster_path: null },
+            { season_number: 2, name: 'Saison 2 TMDB', episode_count: 50, air_date: '2003-10-08', poster_path: null },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/season/')) {
+      return new Response(
+        JSON.stringify({
+          season_number: 1,
+          episodes: [{ episode_number: 1, name: 'TMDB Ep 1', overview: 'TMDB', still_path: null }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const upstreamEpisodes = Array.from({ length: 120 }, (_, i) => ({
+      saison: 1,
+      episode: i + 1,
+      titre: `Naruto Épisode ${i + 1}`,
+      url: `/anime/101/1/${i + 1}`,
+    }));
+
+    const animeResult = await enrichDetailWithTmdb({
+      type: 'anime',
+      item: {
+        id: '101',
+        titre: 'Naruto',
+        poster: null,
+        backdrop: null,
+        qualite: 'HD',
+        langue: 'VOSTFR',
+        type: 'anime',
+        saison: 1,
+        genre: 'Action, Animation',
+        annee: 2002,
+        tmdbId: '46260',
+        descr: null,
+        trailer: null,
+      },
+      upstreamEpisodes,
+      apiKey: 'fake-tmdb-key-for-test',
+    });
+
+    assert.equal(fetchedSeasonEndpoint, false);
+    assert.equal(animeResult.seasonsMeta.length, 1);
+    assert.equal(animeResult.seasonsMeta[0]?.seasonNumber, 1);
+    assert.equal(animeResult.seasonsMeta[0]?.episodeCount, 120);
+    assert.equal(animeResult.seasonsMeta[0]?.availableCount, 120);
+    assert.equal(animeResult.episodes.length, 120);
+    assert.equal(animeResult.episodes[0]?.titre, 'Naruto Épisode 1');
+    assert.equal(animeResult.episodes[119]?.episode, 120);
+    assert.equal(animeResult.tmdbRating?.average, 8.4);
+
+    // Regular series still uses TMDB seasons enrichment
+    const serieResult = await enrichDetailWithTmdb({
+      type: 'serie',
+      item: {
+        id: '202',
+        titre: 'Naruto Series Test',
+        poster: null,
+        backdrop: null,
+        qualite: 'HD',
+        langue: 'VF',
+        type: 'serie',
+        saison: 1,
+        genre: 'Drame',
+        annee: 2002,
+        tmdbId: '46260',
+        descr: null,
+        trailer: null,
+      },
+      upstreamEpisodes: [{ saison: 1, episode: 1, titre: 'Ep 1', url: null }],
+      apiKey: 'fake-tmdb-key-for-test',
+    });
+
+    assert.equal(fetchedSeasonEndpoint, true);
+    assert.equal(serieResult.seasonsMeta.length, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+

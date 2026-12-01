@@ -45,6 +45,8 @@ import type {
   PlayerTemplates,
   PopupConfig,
   PrivacyPageConfig,
+  PromoCodeRecord,
+  PromoCodeValidationResult,
   ProtectedLinkChallenge,
   ProtectedLinkInspectResponse,
   ProtectedLinkUnlockResponse,
@@ -158,7 +160,7 @@ export const api = {
     username: string,
     email: string,
     password: string,
-    security?: { captchaToken: string; captchaAnswer: string; website?: string }
+    security?: { captchaToken: string; captchaAnswer: string; website?: string; promoCode?: string }
   ) =>
     apiRequest<{
       token: string;
@@ -168,6 +170,7 @@ export const api = {
       email?: string;
       expiresInMinutes?: number;
       message?: string;
+      promoActivated?: { code: string; planName: string };
     }>('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify({ username, email, password, ...security }),
@@ -176,8 +179,17 @@ export const api = {
     apiRequest<{ available: boolean; error?: string }>(
       `/api/auth/check-username?username=${encodeURIComponent(username)}`
     ),
+  validatePromoCode: (code: string) =>
+    apiRequest<PromoCodeValidationResult>('/api/billing/promo-codes/validate', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
   verifySignupCode: (email: string, code: string) =>
-    apiRequest<{ token: string; user: UserProfile }>('/api/auth/signup/verify-code', {
+    apiRequest<{
+      token: string;
+      user: UserProfile;
+      promoActivated?: { code: string; planName: string };
+    }>('/api/auth/signup/verify-code', {
       method: 'POST',
       body: JSON.stringify({ email, code }),
     }),
@@ -832,7 +844,26 @@ export const api = {
       config: BillingConfig;
       orders: PaymentOrder[];
       secrets: AdminPaymentSecretsStatus;
+      promoCodes: PromoCodeRecord[];
     }>('/api/admin/billing'),
+  adminSavePromoCode: (payload: {
+    id?: string;
+    code: string;
+    planId: string;
+    durationDays?: number | null;
+    maxUses?: number | null;
+    expiresAt?: string | null;
+    active: boolean;
+    description?: string;
+  }) =>
+    apiRequest<{ promo: PromoCodeRecord }>('/api/admin/billing/promo-codes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminDeletePromoCode: (promoId: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/billing/promo-codes/${encodeURIComponent(promoId)}`, {
+      method: 'DELETE',
+    }),
   adminSavePaymentSecrets: (payload: {
     apiKey?: string;
     webhookSecret?: string;

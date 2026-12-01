@@ -145,6 +145,7 @@ export async function enrichDetailWithTmdb(params: {
   }
 
   const isMovie = type === 'film' || (item.type === 'film' && upstreamEpisodes.length === 0);
+  const isAnime = type === 'anime' || item.type === 'anime';
   const tmdbKind = isMovie ? 'movie' : 'tv';
 
   let tmdbId = item.tmdbId && /^\d+$/.test(String(item.tmdbId)) ? String(item.tmdbId) : null;
@@ -220,7 +221,8 @@ export async function enrichDetailWithTmdb(params: {
     descr: item.descr || showData.overview?.trim() || null,
   };
 
-  if (isMovie) {
+  // Keep anime seasons & episodes strictly as returned by the upstream API (no TMDB season/episode mapping)
+  if (isMovie || isAnime) {
     return {
       item: enrichedItem,
       episodes: fallbackEpisodes,

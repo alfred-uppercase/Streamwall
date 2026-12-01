@@ -212,7 +212,7 @@ export interface UserSubscription {
   startsAt?: string | null;
   expiresAt: string | null;
   autoRenew: boolean;
-  source: 'free' | 'admin_manual' | 'crypto_gate' | 'manual_payment';
+  source: 'free' | 'admin_manual' | 'crypto_gate' | 'manual_payment' | 'promo_code';
   status: 'active' | 'expired';
   updatedAt: string;
   queued?: QueuedSubscription[];
@@ -248,6 +248,30 @@ export interface BillingConfig {
   manualPaymentInstructions: string;
   defaultCurrency: string;
   proOffersMenuVisible: boolean;
+}
+
+export interface PromoCodeRecord {
+  id: string;
+  code: string;
+  planId: string;
+  planName: string;
+  durationDays: number | null;
+  maxUses: number | null;
+  usedCount: number;
+  expiresAt: string | null;
+  active: boolean;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PromoCodeValidationResult {
+  valid: boolean;
+  code?: string;
+  planId?: string;
+  planName?: string;
+  durationDays?: number | null;
+  message: string;
 }
 
 export interface AdminPaymentSecretsStatus {

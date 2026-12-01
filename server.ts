@@ -156,6 +156,7 @@ import {
   createCryptoGateOrder,
   createManualOrder,
   deletePlan,
+  deletePromoCode,
   ensureExpiryWarningNotification,
   getAdminPaymentSecretsStatus,
   getAllPlanTemplates,
@@ -169,8 +170,11 @@ import {
   isUserPro,
   listAllOrders,
   listPlans,
+  listPromoCodes,
   listUserOrders,
+  normalizePromoCode,
   pruneUserDirectory,
+  redeemPromoCodeForUser,
   registerUserDirectoryEntry,
   resolvePlanTemplateForUser,
   resolveUserAvatar,
@@ -183,6 +187,8 @@ import {
   updateAdminPaymentSecrets,
   updateBillingConfig,
   upsertPlan,
+  upsertPromoCode,
+  validatePromoCode,
   verifyAndProcessCryptoGateWebhook,
 } from './src/server/billingStore.ts';
 import {
@@ -416,6 +422,7 @@ interface PendingSignupEntry {
   email: string;
   username: string;
   password: string;
+  promoCode?: string;
   code: string;
   createdAt: number;
   expiresAt: number;
@@ -2490,12 +2497,13 @@ export async function createApiApp(): Promise<express.Express> {
     email: string;
     password: string;
     username: string;
+    promoCode?: string;
     appOrigin: string;
     verifiedByCode: boolean;
     req: express.Request;
     res: express.Response;
   }): Promise<boolean> {
-    const { email, password, username, appOrigin, verifiedByCode, res } = params;
+    const { email, password, username, promoCode, appOrigin, verifiedByCode, res } = params;
 
     if (isSupabaseEnabled()) {
       const adminSb = createAdminClient();
@@ -2518,6 +2526,7 @@ export async function createApiApp(): Promise<express.Express> {
           return false;
         }
         const createdId = created.user?.id;
+        let promoActivated: { code: string; planName: string } | null = null;
         if (createdId) {
           registerUserDirectoryEntry(createdId, email, username);
           // Ensure profile row has username & contact_email cleanly synced
@@ -2530,6 +2539,18 @@ export async function createApiApp(): Promise<express.Express> {
               );
           } catch {
             // Non-fatal if trigger already handled or schema differs
+          }
+          if (promoCode) {
+            const promoRes = redeemPromoCodeForUser({
+              code: promoCode,
+              userId: createdId,
+              email,
+              username,
+              appUrl: appOrigin,
+            });
+            if (promoRes.ok && promoRes.code && promoRes.planName) {
+              promoActivated = { code: promoRes.code, planName: promoRes.planName };
+            }
           }
         }
 
@@ -2563,11 +2584,19 @@ export async function createApiApp(): Promise<express.Express> {
             userSnapshot: enriched,
           });
           res.cookie('tapenaka_session', persistent.token, getSessionCookieOptions(params.req));
-          res.json({ token: persistent.token, user: enriched });
+          res.json({
+            token: persistent.token,
+            user: enriched,
+            ...(promoActivated ? { promoActivated } : {}),
+          });
           return true;
         }
         res.cookie('tapenaka_session', accessToken, getSessionCookieOptions(params.req));
-        res.json({ token: accessToken, user: null });
+        res.json({
+          token: accessToken,
+          user: null,
+          ...(promoActivated ? { promoActivated } : {}),
+        });
         return true;
       }
 
@@ -2613,6 +2642,19 @@ export async function createApiApp(): Promise<express.Express> {
         });
         return true;
       }
+      let promoActivated: { code: string; planName: string } | null = null;
+      if (promoCode && data.user?.id && (verifiedByCode || !isSmtpReady())) {
+        const promoRes = redeemPromoCodeForUser({
+          code: promoCode,
+          userId: data.user.id,
+          email,
+          username,
+          appUrl: appOrigin,
+        });
+        if (promoRes.ok && promoRes.code && promoRes.planName) {
+          promoActivated = { code: promoRes.code, planName: promoRes.planName };
+        }
+      }
       if (isSmtpReady()) {
         void sendWelcomeEmail({ to: email, username, appUrl: appOrigin });
       }
@@ -2629,11 +2671,19 @@ export async function createApiApp(): Promise<express.Express> {
           userSnapshot: enriched,
         });
         res.cookie('tapenaka_session', persistent.token, getSessionCookieOptions(params.req));
-        res.json({ token: persistent.token, user: enriched });
+        res.json({
+          token: persistent.token,
+          user: enriched,
+          ...(promoActivated ? { promoActivated } : {}),
+        });
         return true;
       }
       res.cookie('tapenaka_session', accessToken, getSessionCookieOptions(params.req));
-      res.json({ token: accessToken, user: null });
+      res.json({
+        token: accessToken,
+        user: null,
+        ...(promoActivated ? { promoActivated } : {}),
+      });
       return true;
     }
 
@@ -2652,6 +2702,20 @@ export async function createApiApp(): Promise<express.Express> {
     };
     db.users.push(newUser);
     registerUserDirectoryEntry(newUserId, email, username);
+
+    let promoActivated: { code: string; planName: string } | null = null;
+    if (promoCode && (verifiedByCode || !isSmtpReady())) {
+      const promoRes = redeemPromoCodeForUser({
+        code: promoCode,
+        userId: newUserId,
+        email,
+        username,
+        appUrl: appOrigin,
+      });
+      if (promoRes.ok && promoRes.code && promoRes.planName) {
+        promoActivated = { code: promoRes.code, planName: promoRes.planName };
+      }
+    }
 
     const enriched = enrichUserProfile({
       id: newUser.id,
@@ -2675,6 +2739,7 @@ export async function createApiApp(): Promise<express.Express> {
     res.json({
       token: persistent.token,
       user: enriched,
+      ...(promoActivated ? { promoActivated } : {}),
     });
     return true;
   }
@@ -2728,6 +2793,17 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
 
+    const rawPromoCode = typeof req.body?.promoCode === 'string' ? normalizePromoCode(req.body.promoCode) : '';
+    let validPromoCode: string | undefined;
+    if (rawPromoCode) {
+      const promoCheck = validatePromoCode(rawPromoCode, { email });
+      if (!promoCheck.valid || !promoCheck.code) {
+        res.status(400).json({ error: 'Code promo invalide ou a expiré' });
+        return;
+      }
+      validPromoCode = promoCheck.code;
+    }
+
     const appOrigin = resolveAppOrigin(req);
 
     // 6-digit verification code flow when email gateway is active
@@ -2738,6 +2814,7 @@ export async function createApiApp(): Promise<express.Express> {
         email,
         username,
         password,
+        ...(validPromoCode ? { promoCode: validPromoCode } : {}),
         code,
         createdAt: now,
         expiresAt: now + 15 * 60_000,
@@ -2785,6 +2862,7 @@ export async function createApiApp(): Promise<express.Express> {
       email,
       password,
       username,
+      promoCode: validPromoCode,
       appOrigin,
       verifiedByCode: false,
       req,
@@ -2866,6 +2944,7 @@ export async function createApiApp(): Promise<express.Express> {
       email: pending.email,
       password: pending.password,
       username: pending.username,
+      promoCode: pending.promoCode,
       appOrigin: resolveAppOrigin(req),
       verifiedByCode: true,
       req,
@@ -3834,7 +3913,7 @@ export async function createApiApp(): Promise<express.Express> {
     const id = String(req.params.id).slice(0, 24);
     const auth = await resolveAuth(req);
     const tmdbApiKey = await getTmdbApiKey();
-    const detailCacheKey = `enriched-detail:v1:${type}:${id}:${tmdbApiKey.slice(0, 6)}`;
+    const detailCacheKey = `enriched-detail:v2:${type}:${id}:${tmdbApiKey.slice(0, 6)}`;
 
     type CachedDetailPayload = Omit<DetailResponse, 'rating'>;
     let baseDetail = getCached<CachedDetailPayload>(detailCacheKey);
@@ -3849,8 +3928,15 @@ export async function createApiApp(): Promise<express.Express> {
           return null;
         }
 
+        const effectiveEnrichType: ItemType =
+          type === 'anime' || detail.item.type === 'anime'
+            ? 'anime'
+            : detail.item.type === 'film'
+              ? 'film'
+              : type;
+
         const enriched = await enrichDetailWithTmdb({
-          type: detail.item.type === 'film' ? 'film' : type,
+          type: effectiveEnrichType,
           item: detail.item,
           upstreamEpisodes: detail.episodes,
           apiKey: tmdbApiKey,
@@ -7295,6 +7381,31 @@ export async function createApiApp(): Promise<express.Express> {
     res.json({ order: result.order });
   });
 
+  app.post('/api/billing/promo-codes/validate', (req, res) => {
+    const rl = consumeRateLimit(`promo_validate:${getClientIp(req)}`, 30, 60_000);
+    if (!rl.allowed) {
+      res.status(429).json({
+        valid: false,
+        message: 'Trop de vérifications. Veuillez patienter quelques instants.',
+      });
+      return;
+    }
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const check = validatePromoCode(code);
+    res.json({
+      valid: check.valid,
+      ...(check.valid
+        ? {
+            code: check.code,
+            planId: check.planId,
+            planName: check.planName,
+            durationDays: check.durationDays ?? null,
+          }
+        : {}),
+      message: check.message,
+    });
+  });
+
   // ─────────────────────────────────────────────────────────────────────────
   // NOTIFICATIONS & USER THEME PREFERENCES
   // ─────────────────────────────────────────────────────────────────────────
@@ -7467,7 +7578,47 @@ export async function createApiApp(): Promise<express.Express> {
       config: getBillingConfig(),
       orders: listAllOrders(),
       secrets: getAdminPaymentSecretsStatus(),
+      promoCodes: listPromoCodes(),
     });
+  });
+
+  app.post('/api/admin/billing/promo-codes', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = upsertPromoCode({
+      id: body.id ? String(body.id) : undefined,
+      code: String(body.code ?? ''),
+      planId: String(body.planId ?? ''),
+      durationDays:
+        body.durationDays !== undefined && body.durationDays !== null && body.durationDays !== ''
+          ? Number(body.durationDays)
+          : null,
+      maxUses:
+        body.maxUses !== undefined && body.maxUses !== null && body.maxUses !== ''
+          ? Number(body.maxUses)
+          : null,
+      expiresAt:
+        typeof body.expiresAt === 'string' && body.expiresAt.trim() ? body.expiresAt.trim() : null,
+      active: body.active !== false,
+      description: typeof body.description === 'string' ? body.description : undefined,
+    });
+    if (result.error || !result.promo) {
+      res.status(400).json({ error: result.error || 'Code promo invalide.' });
+      return;
+    }
+    res.json({ promo: result.promo });
+  });
+
+  app.delete('/api/admin/billing/promo-codes/:promoId', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const result = deletePromoCode(req.params.promoId);
+    if (!result.ok) {
+      res.status(404).json({ error: result.error || 'Code promo introuvable.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   app.put('/api/admin/billing/secrets', async (req, res) => {
