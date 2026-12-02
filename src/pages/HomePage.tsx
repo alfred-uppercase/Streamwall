@@ -344,32 +344,8 @@ export function HomePage() {
 
         <CategoryStripSection />
 
-        {/* Sections personnalisées (Admin -> Sections Accueil) */}
-        {(data?.customSections ?? [])
-          .filter((sec) => sec.enabled && sec.items.length > 0)
-          .map((sec) => (
-            <section key={sec.id} className="mb-14">
-              <div className="mb-5 flex flex-wrap items-baseline justify-between gap-4">
-                <div className="min-w-0">
-                  <h2 className="font-display text-2xl font-bold text-foreground">{sec.title}</h2>
-                  {sec.description && (
-                    <p className="mt-0.5 text-sm text-muted-foreground">{sec.description}</p>
-                  )}
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-5 md:grid-cols-4 lg:grid-cols-6">
-                {sec.items.slice(0, 18).map((item) => (
-                  <PosterCard
-                    key={`hs-${sec.id}-${item.item_type}:${item.id}`}
-                    item={item}
-                  />
-                ))}
-              </div>
-            </section>
-          ))}
-
-        {/* Dernières séries */}
-        {(homeQuery.isLoading || Boolean(data?.lastSeries?.length)) && (
+        {/* Sections d'accueil configurées (Manuelles & API dynamiques, incluant Dernières séries) */}
+        {homeQuery.isLoading ? (
           <section className="mb-14">
             <div className="mb-5 flex items-baseline justify-between gap-4">
               <div>
@@ -380,38 +356,54 @@ export function HomePage() {
                   Derniers épisodes
                 </p>
               </div>
-              <Link
-                to="/catalogue?type=serie"
-                className="text-sm font-medium text-muted-foreground hover:text-primary whitespace-nowrap shrink-0"
-              >
-                Toutes les séries →
-              </Link>
             </div>
-            {homeQuery.isLoading ? (
-              <PosterSkeletonGrid count={18} />
-            ) : (
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-5 md:grid-cols-4 lg:grid-cols-6">
-                {data!.lastSeries.slice(0, 18).map((item) => {
-                  const epText =
-                    item.dernier_episode != null && item.total_episodes != null
-                      ? `Ép. ${item.dernier_episode}/${item.total_episodes}`
-                      : item.dernier_episode != null
-                        ? `Ép. ${item.dernier_episode}`
-                        : item.total_episodes != null
-                          ? `${item.total_episodes} ép.`
-                          : null;
-                  const metaText = [epText, item.langue].filter(Boolean).join(' · ');
-                  return (
-                    <PosterCard
-                      key={`ls-${item.id}-${item.saison ?? ''}-${item.dernier_episode ?? ''}`}
-                      item={item}
-                      subtitleOverride={metaText || undefined}
-                    />
-                  );
-                })}
-              </div>
-            )}
+            <PosterSkeletonGrid count={18} />
           </section>
+        ) : (
+          (data?.customSections ?? [])
+            .filter((sec) => sec.enabled && sec.items.length > 0)
+            .map((sec) => (
+              <section key={sec.id} className="mb-14">
+                <div className="mb-5 flex flex-wrap items-baseline justify-between gap-4">
+                  <div className="min-w-0">
+                    <h2 className="font-display text-2xl font-bold text-foreground">
+                      {sec.title}
+                    </h2>
+                    {sec.description && (
+                      <p className="mt-0.5 text-sm text-muted-foreground">{sec.description}</p>
+                    )}
+                  </div>
+                  {sec.viewAllLabel && sec.viewAllPath && (
+                    <Link
+                      to={sec.viewAllPath}
+                      className="text-sm font-medium text-muted-foreground hover:text-primary whitespace-nowrap shrink-0"
+                    >
+                      {sec.viewAllLabel}
+                    </Link>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2.5 sm:gap-5 md:grid-cols-4 lg:grid-cols-6">
+                  {sec.items.slice(0, 18).map((item) => {
+                    const epText =
+                      item.dernier_episode != null && item.total_episodes != null
+                        ? `Ép. ${item.dernier_episode}/${item.total_episodes}`
+                        : item.dernier_episode != null
+                          ? `Ép. ${item.dernier_episode}`
+                          : item.total_episodes != null
+                            ? `${item.total_episodes} ép.`
+                            : null;
+                    const metaText = epText ? [epText, item.langue].filter(Boolean).join(' · ') : '';
+                    return (
+                      <PosterCard
+                        key={`hs-${sec.id}-${item.item_type}:${item.id}-${item.saison ?? ''}-${item.dernier_episode ?? ''}`}
+                        item={item}
+                        subtitleOverride={metaText || undefined}
+                      />
+                    );
+                  })}
+                </div>
+              </section>
+            ))
         )}
 
         {/* Uniquement pour toi */}

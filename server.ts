@@ -32,6 +32,7 @@ import type {
   Episode,
   EpisodeDownloadAvailability,
   EpisodeDownloadsBatchResponse,
+  HomeCustomSection,
   Item,
   ItemType,
   LastSeriesItem,
@@ -286,10 +287,21 @@ import {
   validateCustomModuleDraft,
 } from './src/server/customModulesStore.ts';
 import {
+  BUILTIN_LAST_SERIES_ID,
+  MAX_HOME_SECTIONS,
+  MAX_ITEMS_PER_HOME_SECTION,
   deleteHomeSection,
+  isBuiltinLastSeriesDeleted,
   listHomeSections,
+  restoreBuiltinLastSeriesSection,
+  sanitizeHomeSectionApiConfig,
   upsertHomeSection,
 } from './src/server/homeSectionsStore.ts';
+import {
+  clearHomeSectionApiCache,
+  fetchHomeSectionApiItems,
+  testHomeSectionApiConfig,
+} from './src/server/homeSectionsService.ts';
 import {
   clearCustomApiCache,
   fetchCustomDetail,
@@ -1612,134 +1624,6 @@ async function fetchUpstreamSlider(): Promise<{ items: Slide[]; live: boolean }>
       // Fallback
     }
     return getStaleCached<{ items: Slide[]; live: boolean }>(cacheKey) ?? { items: FALLBACK_SLIDER, live: false };
-  });
-}
-
-function sanitizeLastSeriesPoster(raw: unknown, origin: string): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (/^https?:\/\//i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.toString();
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
-  const cleanRel = trimmed.replace(/^\/+/, '');
-  return cleanRel ? `${origin.replace(/\/+$/, '')}/${cleanRel}` : null;
-}
-
-async function fetchUpstreamLastSeries(): Promise<{ items: LastSeriesItem[]; live: boolean }> {
-  const origin = await getOrigin();
-  const cacheKey = `last_serie:asc:${origin}`;
-  const cached = getCached<{ items: LastSeriesItem[]; live: boolean }>(cacheKey);
-  if (cached) return cached;
-
-  return coalesceUpstream(cacheKey, async () => {
-    const recheck = getCached<{ items: LastSeriesItem[]; live: boolean }>(cacheKey);
-    if (recheck) return recheck;
-
-    try {
-      const res = await fetch(`${origin}/api/last_serie.php?short=asc`, {
-        signal: AbortSignal.timeout(9_000),
-        headers: { 'user-agent': 'Mozilla/5.0 (Tapenaka StreamWall)' },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as { items?: Array<Record<string, unknown>> };
-      const rawItems = Array.isArray(json.items) ? json.items : [];
-      const items: LastSeriesItem[] = [];
-
-      for (const r of rawItems) {
-        if (items.length >= 18) break;
-        if (!r || typeof r !== 'object') continue;
-        const idStr = String(r.id ?? r.serie_id ?? '').trim();
-        if (!idStr) continue;
-
-        const titreFull =
-          typeof r.titre_full === 'string' && r.titre_full.trim()
-            ? r.titre_full.trim()
-            : typeof r.titre === 'string'
-              ? r.titre.trim()
-              : '';
-        if (!titreFull) continue;
-
-        const baseTitre =
-          typeof r.titre === 'string' && r.titre.trim() ? r.titre.trim() : titreFull;
-        const poster = sanitizeLastSeriesPoster(r.poster, origin);
-        const backdrop = sanitizeLastSeriesPoster(r.backdrop, origin);
-        const genre = typeof r.genre === 'string' && r.genre.trim() ? r.genre.trim() : null;
-        const anneeNum = r.annee !== undefined && r.annee !== null ? Number(r.annee) : NaN;
-        const annee = Number.isFinite(anneeNum) && anneeNum > 1900 ? anneeNum : null;
-        const langue = typeof r.langue === 'string' && r.langue.trim() ? r.langue.trim() : null;
-        const qualite = typeof r.qualite === 'string' && r.qualite.trim() ? r.qualite.trim() : null;
-        const tmdbId =
-          r.tmdbId !== undefined && r.tmdbId !== null && String(r.tmdbId).trim()
-            ? String(r.tmdbId).trim()
-            : null;
-        const saisonNum = r.saison !== undefined && r.saison !== null ? Number(r.saison) : NaN;
-        const saison = Number.isFinite(saisonNum) ? saisonNum : null;
-        const dernierEpNum =
-          r.dernier_episode !== undefined && r.dernier_episode !== null
-            ? Number(r.dernier_episode)
-            : NaN;
-        const totalEpNum =
-          r.total_episodes !== undefined && r.total_episodes !== null
-            ? Number(r.total_episodes)
-            : NaN;
-        const descr =
-          typeof r.description === 'string' && r.description.trim()
-            ? r.description.trim()
-            : typeof r.descr === 'string' && r.descr.trim()
-              ? r.descr.trim()
-              : null;
-
-        indexCatalogEntry({
-          id: idStr,
-          titre: baseTitre,
-          poster,
-          backdrop,
-          descr,
-          trailer: typeof r.trailer === 'string' && r.trailer.trim() ? r.trailer.trim() : null,
-          genre,
-          annee,
-          langue,
-          qualite,
-          tmdbId,
-          item_type: 'serie',
-          source: 'series',
-        });
-
-        items.push({
-          id: idStr,
-          titre: titreFull,
-          poster,
-          qualite,
-          langue,
-          item_type: 'serie',
-          saison,
-          genre,
-          annee,
-          tmdbId,
-          dernier_episode: Number.isFinite(dernierEpNum) && dernierEpNum >= 0 ? dernierEpNum : null,
-          total_episodes: Number.isFinite(totalEpNum) && totalEpNum >= 0 ? totalEpNum : null,
-        });
-      }
-
-      if (items.length > 0) {
-        return setCached(cacheKey, { items, live: true }, 90_000, 450_000);
-      }
-    } catch {
-      // Fallback to stale cache when upstream is temporarily unreachable
-    }
-
-    const stale = getStaleCached<{ items: LastSeriesItem[]; live: boolean }>(cacheKey);
-    return stale ?? { items: [], live: false };
   });
 }
 
@@ -3357,27 +3241,25 @@ export async function createApiApp(): Promise<express.Express> {
 
     const getHomeBase = async () => {
       const origin = await getOrigin();
-      const homeBaseKey = `home:base:v4:${origin}`;
+      const homeBaseKey = `home:base:v5:${origin}`;
       const cachedBase = getCached<{
         upstreamStatus: 'live' | 'fallback';
         slider: Slide[];
         latest: Item[];
-        lastSeries: LastSeriesItem[];
         week: RankingEntry[];
       }>(homeBaseKey);
-      if (cachedBase) return cachedBase;
+      if (cachedBase) return { ...cachedBase, origin };
 
-      return coalesceUpstream(homeBaseKey, async () => {
+      const computed = await coalesceUpstream(homeBaseKey, async () => {
         const recheck = getCached<{
           upstreamStatus: 'live' | 'fallback';
           slider: Slide[];
           latest: Item[];
-          lastSeries: LastSeriesItem[];
           week: RankingEntry[];
         }>(homeBaseKey);
         if (recheck) return recheck;
 
-        const [sliderRes, catRes, lastSeriesRes, week7] = await Promise.all([
+        const [sliderRes, catRes, week7] = await Promise.all([
           fetchUpstreamSlider(),
           fetchUpstreamCatalogue({
             q: '',
@@ -3388,7 +3270,6 @@ export async function createApiApp(): Promise<express.Express> {
             sort: 'recent',
             page: 1,
           }),
-          fetchUpstreamLastSeries(),
           isSupabaseEnabled() ? sbGetRankings(null, 7) : Promise.resolve(computeLocalRankings(7)),
         ]);
 
@@ -3458,20 +3339,69 @@ export async function createApiApp(): Promise<express.Express> {
 
         const basePayload = {
           upstreamStatus: (
-            sliderRes.live || catRes.upstreamStatus === 'live' || lastSeriesRes.live
+            sliderRes.live || catRes.upstreamStatus === 'live'
               ? 'live'
               : 'fallback'
           ) as 'live' | 'fallback',
           slider: sliderRes.items,
           latest: catRes.items.slice(0, 12),
-          lastSeries: lastSeriesRes.items.slice(0, 18),
           week: topWeek.slice(0, 6),
         };
         return setCached(homeBaseKey, basePayload, 30_000, 180_000);
       });
+      return { ...computed, origin };
     };
 
     const base = await getHomeBase();
+
+    const enabledSectionsRaw = listHomeSections(false);
+    let anyApiSectionLive = false;
+    const resolvedSections = await Promise.all(
+      enabledSectionsRaw.map(async (sec): Promise<HomeCustomSection> => {
+        if (sec.sourceMode === 'api' && sec.apiConfig) {
+          const apiRes = await fetchHomeSectionApiItems(sec.apiConfig, base.origin);
+          if (apiRes.live) anyApiSectionLive = true;
+          for (const it of apiRes.items) {
+            if (it.item_type === 'film' || it.item_type === 'serie' || it.item_type === 'anime') {
+              indexCatalogEntry({
+                id: it.id,
+                titre: it.titre,
+                poster: it.poster ?? null,
+                backdrop: null,
+                descr: null,
+                trailer: null,
+                genre: it.genre ?? null,
+                annee: it.annee ?? null,
+                langue: it.langue ?? null,
+                qualite: it.qualite ?? null,
+                tmdbId: it.tmdbId ?? null,
+                item_type: it.item_type,
+                source: it.item_type === 'film' ? 'films' : 'series',
+              });
+            }
+          }
+          return {
+            ...sec,
+            items: apiRes.items.slice(0, 18),
+          };
+        }
+        return {
+          ...sec,
+          items: sec.items.slice(0, 18),
+        };
+      })
+    );
+
+    const builtinLastSeriesSec = resolvedSections.find((s) => s.id === BUILTIN_LAST_SERIES_ID);
+    const lastSeries: LastSeriesItem[] = builtinLastSeriesSec
+      ? builtinLastSeriesSec.items.slice(0, 18).map((it) => ({
+          ...it,
+          dernier_episode: it.dernier_episode ?? null,
+          total_episodes: it.total_episodes ?? null,
+        }))
+      : [];
+
+    const customSections = resolvedSections.filter((s) => s.items.length > 0);
 
     let forYou: Item[] = [];
     let continueWatching: WatchProgress[] = [];
@@ -3573,15 +3503,14 @@ export async function createApiApp(): Promise<express.Express> {
       res.setHeader('Cache-Control', 'private, no-store');
     }
 
-    const customSections = listHomeSections(false)
-      .filter((s) => s.items.length > 0)
-      .map((s) => ({ ...s, items: s.items.slice(0, 18) }));
+    const resolvedUpstreamStatus: 'live' | 'fallback' =
+      base.upstreamStatus === 'live' || anyApiSectionLive ? 'live' : 'fallback';
 
     res.json({
-      upstreamStatus: base.upstreamStatus,
+      upstreamStatus: resolvedUpstreamStatus,
       slider: base.slider,
       latest: base.latest,
-      lastSeries: base.lastSeries,
+      lastSeries,
       forYou,
       continueWatching,
       friendsActivity,
@@ -6522,12 +6451,42 @@ export async function createApiApp(): Promise<express.Express> {
   });
 
   // ─────────────────────────────────────────────────────────────────────────
-  // ADMIN CUSTOM HOMEPAGE SECTIONS (Max 18 curated items from catalogue API)
+  // ADMIN CUSTOM HOMEPAGE SECTIONS (Manual & Dynamic API sections, max 18 items)
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/admin/home-sections', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
-    res.json({ sections: listHomeSections(true) });
+    res.json({
+      sections: listHomeSections(true),
+      maxItems: MAX_ITEMS_PER_HOME_SECTION,
+      maxSections: MAX_HOME_SECTIONS,
+      builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+    });
+  });
+
+  app.post('/api/admin/home-sections/test-api', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const validation = sanitizeHomeSectionApiConfig(req.body?.apiConfig, true);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const result = await testHomeSectionApiConfig(validation.apiConfig, await getOrigin());
+    res.json(result);
+  });
+
+  app.post('/api/admin/home-sections/restore-builtin', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const outcome = restoreBuiltinLastSeriesSection();
+    clearHomeSectionApiCache();
+    upstreamCache.deleteByPrefix('home:base:');
+    res.json({
+      section: outcome.section,
+      sections: listHomeSections(true),
+      builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+    });
   });
 
   app.post('/api/admin/home-sections', async (req, res) => {
@@ -6538,7 +6497,13 @@ export async function createApiApp(): Promise<express.Express> {
       res.status(400).json({ error: outcome.error });
       return;
     }
-    res.json({ section: outcome.section, sections: listHomeSections(true) });
+    clearHomeSectionApiCache();
+    upstreamCache.deleteByPrefix('home:base:');
+    res.json({
+      section: outcome.section,
+      sections: listHomeSections(true),
+      builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+    });
   });
 
   app.put('/api/admin/home-sections/:id', async (req, res) => {
@@ -6550,7 +6515,13 @@ export async function createApiApp(): Promise<express.Express> {
       res.status(400).json({ error: outcome.error });
       return;
     }
-    res.json({ section: outcome.section, sections: listHomeSections(true) });
+    clearHomeSectionApiCache();
+    upstreamCache.deleteByPrefix('home:base:');
+    res.json({
+      section: outcome.section,
+      sections: listHomeSections(true),
+      builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+    });
   });
 
   app.delete('/api/admin/home-sections/:id', async (req, res) => {
@@ -6561,7 +6532,13 @@ export async function createApiApp(): Promise<express.Express> {
       res.status(404).json({ error: 'Section accueil introuvable.' });
       return;
     }
-    res.json({ ok: true, sections: listHomeSections(true) });
+    clearHomeSectionApiCache();
+    upstreamCache.deleteByPrefix('home:base:');
+    res.json({
+      ok: true,
+      sections: listHomeSections(true),
+      builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+    });
   });
 
   app.get('/api/site/config', async (_req, res) => {
@@ -7052,6 +7029,7 @@ export async function createApiApp(): Promise<express.Express> {
     }
     invalidateSbSettingsCache();
     upstreamCache.clear();
+    clearHomeSectionApiCache();
     res.json({ origin: clean });
   });
 

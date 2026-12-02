@@ -566,13 +566,54 @@ export interface RankingEntry {
   plays: number;
 }
 
+export type HomeSectionSourceMode = 'manual' | 'api';
+
+export interface HomeSectionItem extends Item {
+  dernier_episode?: number | null;
+  total_episodes?: number | null;
+}
+
+export interface HomeSectionApiConfig {
+  endpointUrl: string;
+  itemsPath: string;
+  idField: string;
+  titleField: string;
+  posterField: string;
+  itemTypeField: string;
+  defaultItemType: ContentItemType;
+  qualityField: string;
+  langField: string;
+  genreField: string;
+  yearField: string;
+  seasonField: string;
+  tmdbIdField: string;
+  episodeField: string;
+  totalEpisodesField: string;
+  maxItems: number;
+}
+
+export interface HomeSectionApiTestResult {
+  ok: boolean;
+  statusCode: number;
+  count: number;
+  totalRaw: number;
+  items: HomeSectionItem[];
+  message: string;
+  endpointResolved?: string;
+}
+
 export interface HomeCustomSection {
   id: string;
   title: string;
   description: string;
+  viewAllLabel?: string;
+  viewAllPath?: string;
   enabled: boolean;
   order: number;
-  items: Item[];
+  sourceMode: HomeSectionSourceMode;
+  apiConfig?: HomeSectionApiConfig;
+  items: HomeSectionItem[];
+  isBuiltin?: boolean;
   createdAt: string;
   updatedAt: string;
 }

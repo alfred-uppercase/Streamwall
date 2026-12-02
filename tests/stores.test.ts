@@ -1542,5 +1542,157 @@ test('filmDownloadsService fetchEpisodeDownloads & fetchEpisodesDownloadsBatch p
   }
 });
 
+test('homeSectionsStore & homeSectionsService support editable builtin_last_series, SSRF checks, and API sections (last_anime.php)', async () => {
+  const {
+    BUILTIN_LAST_SERIES_ID,
+    createBuiltinLastSeriesSection,
+    deleteHomeSection,
+    getHomeSection,
+    isBuiltinLastSeriesDeleted,
+    listHomeSections,
+    restoreBuiltinLastSeriesSection,
+    upsertHomeSection,
+    validateHomeSectionEndpointUrl,
+  } = await import('../src/server/homeSectionsStore.ts');
+  const {
+    clearHomeSectionApiCache,
+    fetchHomeSectionApiItems,
+    testHomeSectionApiConfig,
+  } = await import('../src/server/homeSectionsService.ts');
+
+  // 1. Validate SSRF protections on homepage API endpoints
+  assert.equal(validateHomeSectionEndpointUrl('/api/last_serie.php?short=asc').ok, true);
+  assert.equal(validateHomeSectionEndpointUrl('https://streamwall.behoririka.mg/api/last_anime.php').ok, true);
+  assert.equal(validateHomeSectionEndpointUrl('http://127.0.0.1/api/last_anime.php').ok, false);
+  assert.equal(validateHomeSectionEndpointUrl('http://192.168.1.10/api/last_anime.php').ok, false);
+  assert.equal(validateHomeSectionEndpointUrl('ftp://example.com/feed.json').ok, false);
+
+  // 2. Built-in Dernières séries section is pre-seeded and editable (can switch to manual films and back)
+  const initialBuiltin = getHomeSection(BUILTIN_LAST_SERIES_ID);
+  assert.ok(initialBuiltin);
+  assert.equal(initialBuiltin.isBuiltin, true);
+  assert.equal(initialBuiltin.sourceMode, 'api');
+  assert.equal(initialBuiltin.apiConfig?.endpointUrl, '/api/last_serie.php?short=asc');
+
+  const editedToManual = upsertHomeSection({
+    id: BUILTIN_LAST_SERIES_ID,
+    title: 'Sélection manuelle séries/films',
+    description: 'Sélection manuelle temporaire',
+    sourceMode: 'manual',
+    items: [
+      {
+        id: '9101',
+        titre: 'Film Manuel Test',
+        poster: 'https://image.tmdb.org/t/p/w300/manual.jpg',
+        qualite: 'HD',
+        langue: 'VF',
+        item_type: 'film',
+        saison: null,
+        genre: 'Action',
+        annee: 2026,
+      },
+    ],
+  });
+  assert.equal(editedToManual.ok, true);
+  if (editedToManual.ok) {
+    assert.equal(editedToManual.section.sourceMode, 'manual');
+    assert.equal(editedToManual.section.items.length, 1);
+  }
+
+  // Delete & restore built-in section cleanly
+  assert.equal(deleteHomeSection(BUILTIN_LAST_SERIES_ID), true);
+  assert.equal(isBuiltinLastSeriesDeleted(), true);
+  assert.equal(listHomeSections(true).some((s) => s.id === BUILTIN_LAST_SERIES_ID), false);
+
+  const restored = restoreBuiltinLastSeriesSection();
+  assert.equal(restored.section.id, BUILTIN_LAST_SERIES_ID);
+  assert.equal(isBuiltinLastSeriesDeleted(), false);
+  assert.equal(restored.section.sourceMode, 'api');
+  assert.equal(
+    upsertHomeSection({
+      ...createBuiltinLastSeriesSection(),
+      id: BUILTIN_LAST_SERIES_ID,
+    }).ok,
+    true
+  );
+
+  // 3. Dynamic API mapping for last_anime.php (Last Manga) with fallback fields, /anime/ inference, and annee: 0 handling
+  clearHomeSectionApiCache();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (target === 'https://anime-unit.example.com/api/last_anime.php') {
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          items: [
+            {
+              id: 9517,
+              titre: 'One Piece',
+              titre_full: 'One Piece - Episode 1122',
+              poster: 'uploads/posters/onepiece.jpg',
+              genre: 'Action, Aventure',
+              annee: 0,
+              qualite: 'HD',
+              langue: 'VOSTFR',
+              url: '/anime/9517',
+              dernier_episode: 1122,
+              total_episodes: 1122,
+            },
+            {
+              id: 9518,
+              titre: 'Solo Leveling',
+              poster: 'javascript:alert(1)',
+              genre: 'Action',
+              annee: 2025,
+              qualite: '4K',
+              langue: 'VF',
+              url: '/anime/9518',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const mangaConfig = {
+      ...createBuiltinLastSeriesSection().apiConfig!,
+      endpointUrl: 'https://anime-unit.example.com/api/last_anime.php',
+      defaultItemType: 'anime' as const,
+      maxItems: 18,
+    };
+
+    const preview = await testHomeSectionApiConfig(mangaConfig, 'https://anime-unit.example.com');
+    assert.equal(preview.ok, true);
+    assert.equal(preview.count, 2);
+    assert.equal(preview.endpointResolved, 'https://anime-unit.example.com/api/last_anime.php');
+
+    const mapped = await fetchHomeSectionApiItems(
+      mangaConfig,
+      'https://anime-unit.example.com'
+    );
+    assert.equal(mapped.live, true);
+    assert.equal(mapped.items.length, 2);
+    assert.equal(mapped.items[0]?.id, '9517');
+    assert.equal(mapped.items[0]?.titre, 'One Piece - Episode 1122');
+    assert.equal(mapped.items[0]?.item_type, 'anime');
+    assert.equal(mapped.items[0]?.annee, null);
+    assert.equal(
+      mapped.items[0]?.poster,
+      'https://anime-unit.example.com/uploads/posters/onepiece.jpg'
+    );
+    assert.equal(mapped.items[0]?.dernier_episode, 1122);
+    assert.equal(mapped.items[1]?.poster, null);
+    assert.equal(mapped.items[1]?.annee, 2025);
+  } finally {
+    globalThis.fetch = realFetch;
+    clearHomeSectionApiCache();
+  }
+});
+
 
 

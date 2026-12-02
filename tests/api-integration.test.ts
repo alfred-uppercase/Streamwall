@@ -2875,5 +2875,237 @@ test('POST /api/downloads/episodes enforces Pro/Admin gating, preserves lang, an
   }
 });
 
+test('Admin home sections allow editing Dernières séries (API or manual) and adding API-driven sections like Last Manga', async () => {
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const memberAuth = (await memberLogin.json()) as { token: string };
+
+  // 1. Pre-seeded builtin_last_series appears in /api/admin/home-sections
+  const listRes = await fetch(`${baseUrl}/api/admin/home-sections`, {
+    headers: { Authorization: `Bearer ${adminAuth.token}` },
+  });
+  assert.equal(listRes.status, 200);
+  const listJson = (await listRes.json()) as {
+    sections: Array<{
+      id: string;
+      title: string;
+      sourceMode: string;
+      isBuiltin?: boolean;
+      apiConfig: { endpointUrl: string };
+    }>;
+  };
+  const builtin = listJson.sections.find((s) => s.id === 'builtin_last_series');
+  assert.ok(builtin);
+  assert.equal(builtin.isBuiltin, true);
+  assert.equal(builtin.sourceMode, 'api');
+  assert.equal(builtin.apiConfig.endpointUrl, '/api/last_serie.php?short=asc');
+
+  // 2. Non-admin blocked from test-api and restore-builtin; SSRF blocked for admin
+  const memberTestRes = await fetch(`${baseUrl}/api/admin/home-sections/test-api`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${memberAuth.token}`,
+    },
+    body: JSON.stringify({
+      apiConfig: { endpointUrl: 'https://manga-integ.example.com/api/last_anime.php' },
+    }),
+  });
+  assert.equal(memberTestRes.status, 403);
+
+  const memberRestoreRes = await fetch(`${baseUrl}/api/admin/home-sections/restore-builtin`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${memberAuth.token}` },
+  });
+  assert.equal(memberRestoreRes.status, 403);
+
+  const ssrfSaveRes = await fetch(`${baseUrl}/api/admin/home-sections`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({
+      title: 'SSRF Bad Section',
+      sourceMode: 'api',
+      apiConfig: { endpointUrl: 'http://127.0.0.1/internal.php' },
+    }),
+  });
+  assert.equal(ssrfSaveRes.status, 400);
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (target === 'https://manga-integ.example.com/api/last_anime.php') {
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          items: [
+            {
+              id: 9517,
+              titre: 'Kaiju No. 8',
+              titre_full: 'Kaiju No. 8 - Épisode 12',
+              poster: 'https://image.tmdb.org/t/p/w500/kaiju8.jpg',
+              genre: 'Action, Animation',
+              annee: 0,
+              qualite: 'HD',
+              langue: 'VOSTFR',
+              url: '/anime/9517',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  let createdMangaSectionId = '';
+  try {
+    // 3. Admin tests Last Manga API endpoint
+    const testApiRes = await realFetch(`${baseUrl}/api/admin/home-sections/test-api`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        apiConfig: {
+          endpointUrl: 'https://manga-integ.example.com/api/last_anime.php',
+          defaultItemType: 'anime',
+          maxItems: 18,
+        },
+      }),
+    });
+    assert.equal(testApiRes.status, 200);
+    const testApiJson = (await testApiRes.json()) as {
+      ok: boolean;
+      count: number;
+      items: Array<{ id: string; titre: string; item_type: string; annee: number | null }>;
+    };
+    assert.equal(testApiJson.ok, true);
+    assert.equal(testApiJson.count, 1);
+    assert.equal(testApiJson.items[0]?.id, '9517');
+    assert.equal(testApiJson.items[0]?.titre, 'Kaiju No. 8 - Épisode 12');
+    assert.equal(testApiJson.items[0]?.item_type, 'anime');
+    assert.equal(testApiJson.items[0]?.annee, null);
+
+    // 4. Create Last Manga section via API + switch builtin_last_series temporarily to manual film pick
+    const createMangaRes = await realFetch(`${baseUrl}/api/admin/home-sections`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        title: 'Last Manga',
+        description: 'Derniers animes en VOSTFR',
+        viewAllLabel: 'Catalogue Anime',
+        viewAllPath: '/catalogue?type=anime',
+        sourceMode: 'api',
+        enabled: true,
+        order: 60,
+        apiConfig: {
+          endpointUrl: 'https://manga-integ.example.com/api/last_anime.php',
+          defaultItemType: 'anime',
+          maxItems: 18,
+        },
+      }),
+    });
+    assert.equal(createMangaRes.status, 200);
+    const createMangaJson = (await createMangaRes.json()) as {
+      section: { id: string; title: string; sourceMode: string };
+    };
+    createdMangaSectionId = createMangaJson.section.id;
+
+    const editBuiltinRes = await realFetch(`${baseUrl}/api/admin/home-sections`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        id: 'builtin_last_series',
+        title: 'Sélection manuelle du chef',
+        description: 'Mode manuel actif',
+        sourceMode: 'manual',
+        enabled: true,
+        order: 50,
+        items: [
+          {
+            id: '4242',
+            titre: 'Film Choisi Manuellement',
+            poster: 'https://image.tmdb.org/t/p/w300/chosen.jpg',
+            qualite: '4K',
+            langue: 'VF',
+            item_type: 'film',
+            saison: null,
+            genre: 'Sci-Fi',
+            annee: 2026,
+          },
+        ],
+      }),
+    });
+    assert.equal(editBuiltinRes.status, 200);
+
+    // 5. /api/home reflects BOTH manual builtin_last_series and live Last Manga API section
+    const homeRes = await realFetch(`${baseUrl}/api/home`);
+    assert.equal(homeRes.status, 200);
+    const homeJson = (await homeRes.json()) as {
+      lastSeries: Array<{ id: string; titre: string }>;
+      customSections: Array<{
+        id: string;
+        title: string;
+        sourceMode: string;
+        viewAllLabel: string;
+        viewAllPath: string;
+        items: Array<{ id: string; titre: string; item_type: string }>;
+      }>;
+    };
+
+    const editedSectionOnHome = homeJson.customSections.find((s) => s.id === 'builtin_last_series');
+    assert.ok(editedSectionOnHome);
+    assert.equal(editedSectionOnHome.title, 'Sélection manuelle du chef');
+    assert.equal(editedSectionOnHome.sourceMode, 'manual');
+    assert.equal(editedSectionOnHome.items[0]?.id, '4242');
+    assert.equal(homeJson.lastSeries[0]?.id, '4242');
+
+    const mangaOnHome = homeJson.customSections.find((s) => s.id === createdMangaSectionId);
+    assert.ok(mangaOnHome);
+    assert.equal(mangaOnHome.title, 'Last Manga');
+    assert.equal(mangaOnHome.sourceMode, 'api');
+    assert.equal(mangaOnHome.viewAllPath, '/catalogue?type=anime');
+    assert.equal(mangaOnHome.items[0]?.id, '9517');
+    assert.equal(mangaOnHome.items[0]?.item_type, 'anime');
+  } finally {
+    globalThis.fetch = realFetch;
+    if (createdMangaSectionId) {
+      await realFetch(
+        `${baseUrl}/api/admin/home-sections/${encodeURIComponent(createdMangaSectionId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${adminAuth.token}` },
+        }
+      );
+    }
+    await realFetch(`${baseUrl}/api/admin/home-sections/restore-builtin`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    });
+  }
+});
+
 
 

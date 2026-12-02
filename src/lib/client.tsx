@@ -34,6 +34,8 @@ import type {
   FriendRequestRecord,
   HomeCustomSection,
   HomePayload,
+  HomeSectionApiConfig,
+  HomeSectionApiTestResult,
   Item,
   MailLogEntry,
   NotificationRecord,
@@ -643,11 +645,18 @@ export const api = {
       body: JSON.stringify({ origin }),
     }),
   adminHomeSections: () =>
-    apiRequest<{ sections: HomeCustomSection[]; maxItems: number; maxSections: number }>(
-      '/api/admin/home-sections'
-    ),
+    apiRequest<{
+      sections: HomeCustomSection[];
+      maxItems: number;
+      maxSections: number;
+      builtinLastSeriesDeleted?: boolean;
+    }>('/api/admin/home-sections'),
   adminSaveHomeSection: (payload: Partial<HomeCustomSection>) =>
-    apiRequest<{ section: HomeCustomSection }>(
+    apiRequest<{
+      section: HomeCustomSection;
+      sections: HomeCustomSection[];
+      builtinLastSeriesDeleted?: boolean;
+    }>(
       payload.id
         ? `/api/admin/home-sections/${encodeURIComponent(payload.id)}`
         : '/api/admin/home-sections',
@@ -657,8 +666,25 @@ export const api = {
       }
     ),
   adminDeleteHomeSection: (id: string) =>
-    apiRequest<{ ok: boolean }>(`/api/admin/home-sections/${encodeURIComponent(id)}`, {
+    apiRequest<{
+      ok: boolean;
+      sections: HomeCustomSection[];
+      builtinLastSeriesDeleted?: boolean;
+    }>(`/api/admin/home-sections/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+  adminRestoreBuiltinHomeSection: () =>
+    apiRequest<{
+      section: HomeCustomSection;
+      sections: HomeCustomSection[];
+      builtinLastSeriesDeleted?: boolean;
+    }>('/api/admin/home-sections/restore-builtin', {
+      method: 'POST',
+    }),
+  adminTestHomeSectionApi: (apiConfig: HomeSectionApiConfig) =>
+    apiRequest<HomeSectionApiTestResult>('/api/admin/home-sections/test-api', {
+      method: 'POST',
+      body: JSON.stringify({ apiConfig }),
     }),
   adminSaveFilmDownload: (payload: {
     apiUrl?: string;
