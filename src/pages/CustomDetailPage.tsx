@@ -704,7 +704,7 @@ export function CustomDetailPage() {
               key={activePlayer.url}
               src={sanitizePlayerUrl(activePlayer.url) ?? undefined}
               title={`Regarder — ${item.titre}`}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
               allowFullScreen
               className="h-full w-full border-0"
             />
