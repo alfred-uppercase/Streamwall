@@ -350,7 +350,7 @@ export function AdminNotificationsTab({
             <span className="mb-1.5 block font-medium text-foreground">Titre de la notification</span>
             <input
               required
-              maxLength={120}
+              maxLength={240}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Ex. Nouveaux épisodes ajoutés / Offre Pro disponible"
@@ -362,8 +362,8 @@ export function AdminNotificationsTab({
             <span className="mb-1.5 block font-medium text-foreground">Message</span>
             <textarea
               required
-              rows={3}
-              maxLength={400}
+              rows={4}
+              maxLength={5000}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               placeholder="Rédigez le message affiché dans la cloche de notifications des membres…"
@@ -476,9 +476,9 @@ export function AdminNotificationsTab({
                   key={gn.id}
                   className="flex items-start justify-between gap-2.5 rounded-lg border border-border bg-background p-3"
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="truncate text-xs font-semibold text-foreground">{gn.title}</p>
-                    <p className="line-clamp-2 text-xs text-muted-foreground">{gn.message}</p>
+                  <div className="min-w-0 space-y-1">
+                    <p className="break-words text-xs font-semibold leading-snug text-foreground">{gn.title}</p>
+                    <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">{gn.message}</p>
                     <p className="text-[10px] text-muted-foreground tabular-nums">
                       {new Date(gn.createdAt).toLocaleString('fr-FR', {
                         dateStyle: 'short',
@@ -534,8 +534,8 @@ export function AdminNotificationsTab({
                       })}
                     </span>
                   </div>
-                  <p className="text-xs font-semibold text-foreground">{b.title}</p>
-                  <p className="text-xs leading-snug text-muted-foreground">{b.message}</p>
+                  <p className="break-words text-xs font-semibold leading-snug text-foreground">{b.title}</p>
+                  <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">{b.message}</p>
                 </li>
               ))}
             </ul>

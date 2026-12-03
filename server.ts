@@ -6712,8 +6712,8 @@ export async function createApiApp(): Promise<express.Express> {
     const target: AdminNotificationTarget = ['all', 'pro', 'free', 'guest', 'user'].includes(rawTarget)
       ? (rawTarget as AdminNotificationTarget)
       : 'all';
-    const title = String(req.body?.title ?? '').trim().slice(0, 120);
-    const message = String(req.body?.message ?? '').trim().slice(0, 400);
+    const title = String(req.body?.title ?? '').trim().slice(0, 240);
+    const message = String(req.body?.message ?? '').trim().slice(0, 5000);
     const rawLink = String(req.body?.link ?? '/').trim();
     const link = rawLink && /^(\/[^\s"'<>]*|https?:\/\/[^\s"'<>]+)$/i.test(rawLink) ? rawLink : '/';
 

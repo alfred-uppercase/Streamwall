@@ -479,7 +479,7 @@ export function Navbar() {
                       Aucune notification pour le moment.
                     </div>
                   ) : (
-                    <ul className="max-h-80 divide-y divide-border overflow-y-auto">
+                    <ul className="max-h-[70vh] sm:max-h-[32rem] divide-y divide-border overflow-y-auto">
                       {notifications.map((n) => (
                         <li key={n.id}>
                           <button
@@ -504,19 +504,19 @@ export function Navbar() {
                             <div className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-background">
                               {renderNotificationIcon(n.kind)}
                             </div>
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <p className="truncate text-xs font-semibold text-foreground">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="break-words text-xs font-semibold leading-snug text-foreground">
                                   {n.title}
                                 </p>
                                 {!n.read && (
                                   <span
                                     aria-label="Non lu"
-                                    className="size-2 shrink-0 rounded-full bg-primary"
+                                    className="mt-1 size-2 shrink-0 rounded-full bg-primary"
                                   />
                                 )}
                               </div>
-                              <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">
+                              <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
                                 {n.message}
                               </p>
                               <p className="text-[10px] text-muted-foreground/80 tabular-nums">
