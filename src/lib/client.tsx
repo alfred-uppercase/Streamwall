@@ -32,6 +32,7 @@ import type {
   FilmDownloadItem,
   FriendRecord,
   FriendRequestRecord,
+  GuestPlayerNoticeConfig,
   HomeCustomSection,
   HomePayload,
   HomeSectionApiConfig,
@@ -573,7 +574,16 @@ export const api = {
       broadcasts: AdminBroadcastRecord[];
       guestNotifications?: NotificationRecord[];
       pushStats?: PushStats;
+      guestPlayerNotice?: GuestPlayerNoticeConfig;
     }>('/api/admin/notifications'),
+  adminSaveGuestPlayerNotice: (payload: GuestPlayerNoticeConfig) =>
+    apiRequest<{ ok: boolean; guestPlayerNotice: GuestPlayerNoticeConfig }>(
+      '/api/admin/notifications/guest-player-notice',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
   adminDeleteGuestNotification: (id: string) =>
     apiRequest<{ ok: boolean; guestNotifications: NotificationRecord[] }>(
       `/api/admin/notifications/guest/${encodeURIComponent(id)}`,

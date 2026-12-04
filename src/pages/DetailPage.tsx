@@ -32,7 +32,7 @@ import type {
   SeasonMeta,
 } from '../shared/types';
 import { api, useAuth, useSetWatchingItem } from '../lib/client';
-import { useDocumentTitle } from '../lib/siteConfig';
+import { useDocumentTitle, useSiteConfig } from '../lib/siteConfig';
 import { FavoriteButton, PosterCard } from '../components/PosterCard';
 import { CommentsSection } from '../components/CommentsSection';
 
@@ -131,6 +131,7 @@ export function DetailPage() {
   const params = useParams<{ type: string; id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, loading: authLoading, isMember, isAdmin, isPro } = useAuth();
+  const siteConfig = useSiteConfig();
   const billingPlansQuery = useQuery({
     queryKey: ['billing-plans'],
     queryFn: () => api.billingPlans(),
@@ -694,15 +695,36 @@ export function DetailPage() {
               </button>
             </div>
 
-            {!isMember && (
-              <p className="text-xs text-white/75 dark:text-muted-foreground">
-                Mode invité : lecteur standard avec publicité.{' '}
-                <Link to="/auth" className="font-medium text-primary underline">
-                  Connectez-vous
-                </Link>{' '}
-                pour profiter du lecteur membre sans publicité et de la reprise automatique.
-              </p>
-            )}
+            {!isMember &&
+              siteConfig.guestPlayerNotice?.enabled &&
+              siteConfig.guestPlayerNotice.message.trim() && (
+                <p className="whitespace-pre-wrap break-words text-xs text-white/80 dark:text-muted-foreground">
+                  {siteConfig.guestPlayerNotice.message}
+                  {siteConfig.guestPlayerNotice.ctaLabel &&
+                    siteConfig.guestPlayerNotice.ctaPath && (
+                      <>
+                        {' '}
+                        {/^https?:\/\//i.test(siteConfig.guestPlayerNotice.ctaPath) ? (
+                          <a
+                            href={siteConfig.guestPlayerNotice.ctaPath}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-primary underline"
+                          >
+                            {siteConfig.guestPlayerNotice.ctaLabel}
+                          </a>
+                        ) : (
+                          <Link
+                            to={siteConfig.guestPlayerNotice.ctaPath}
+                            className="font-medium text-primary underline"
+                          >
+                            {siteConfig.guestPlayerNotice.ctaLabel}
+                          </Link>
+                        )}
+                      </>
+                    )}
+                </p>
+              )}
           </div>
         </div>
       </section>

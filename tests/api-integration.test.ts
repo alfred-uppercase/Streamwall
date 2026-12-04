@@ -3107,5 +3107,103 @@ test('Admin home sections allow editing Dernières séries (API or manual) and a
   }
 });
 
+test('Admin Notifications can enable, customize, and disable the guest player notice exposed via site config', async () => {
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const memberAuth = (await memberLogin.json()) as { token: string };
 
+  const defaultConfigRes = await fetch(`${baseUrl}/api/site/config`);
+  assert.equal(defaultConfigRes.status, 200);
+  const cacheControl = defaultConfigRes.headers.get('cache-control') || '';
+  assert.ok(cacheControl.includes('must-revalidate'));
+  const defaultConfigJson = (await defaultConfigRes.json()) as {
+    guestPlayerNotice?: { enabled: boolean; message: string; ctaLabel: string; ctaPath: string };
+  };
+  assert.equal(defaultConfigJson.guestPlayerNotice?.enabled, false);
+  assert.equal(defaultConfigJson.guestPlayerNotice?.message, '');
 
+  const guestPutRes = await fetch(`${baseUrl}/api/admin/notifications/guest-player-notice`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: true, message: 'Interdit' }),
+  });
+  assert.ok(guestPutRes.status === 401 || guestPutRes.status === 403);
+
+  const memberPutRes = await fetch(`${baseUrl}/api/admin/notifications/guest-player-notice`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${memberAuth.token}`,
+    },
+    body: JSON.stringify({ enabled: true, message: 'Interdit' }),
+  });
+  assert.equal(memberPutRes.status, 403);
+
+  try {
+    const adminPutRes = await fetch(`${baseUrl}/api/admin/notifications/guest-player-notice`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        enabled: true,
+        message: 'Connectez-vous pour profiter du lecteur sans pub.',
+        ctaLabel: 'Se connecter',
+        ctaPath: 'javascript:alert(1)',
+      }),
+    });
+    assert.equal(adminPutRes.status, 200);
+    const putJson = (await adminPutRes.json()) as {
+      ok: boolean;
+      guestPlayerNotice: { enabled: boolean; message: string; ctaLabel: string; ctaPath: string };
+    };
+    assert.equal(putJson.ok, true);
+    assert.equal(putJson.guestPlayerNotice.enabled, true);
+    assert.equal(
+      putJson.guestPlayerNotice.message,
+      'Connectez-vous pour profiter du lecteur sans pub.'
+    );
+    assert.equal(putJson.guestPlayerNotice.ctaLabel, 'Se connecter');
+    assert.equal(putJson.guestPlayerNotice.ctaPath, '/auth');
+
+    const [adminHistoryRes, updatedSiteConfigRes] = await Promise.all([
+      fetch(`${baseUrl}/api/admin/notifications`, {
+        headers: { Authorization: `Bearer ${adminAuth.token}` },
+      }),
+      fetch(`${baseUrl}/api/site/config`),
+    ]);
+
+    assert.equal(adminHistoryRes.status, 200);
+    const adminHistoryJson = (await adminHistoryRes.json()) as {
+      guestPlayerNotice?: { enabled: boolean; message: string; ctaLabel: string; ctaPath: string };
+    };
+    assert.deepEqual(adminHistoryJson.guestPlayerNotice, putJson.guestPlayerNotice);
+
+    assert.equal(updatedSiteConfigRes.status, 200);
+    const updatedSiteConfigJson = (await updatedSiteConfigRes.json()) as {
+      guestPlayerNotice?: { enabled: boolean; message: string; ctaLabel: string; ctaPath: string };
+    };
+    assert.deepEqual(updatedSiteConfigJson.guestPlayerNotice, putJson.guestPlayerNotice);
+  } finally {
+    await fetch(`${baseUrl}/api/admin/notifications/guest-player-notice`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ enabled: false, message: '', ctaLabel: '', ctaPath: '/auth' }),
+    });
+  }
+});

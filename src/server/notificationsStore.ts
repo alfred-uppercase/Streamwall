@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   AdminBroadcastRecord,
   AdminNotificationTarget,
+  GuestPlayerNoticeConfig,
   NotificationKind,
   NotificationRecord,
 } from '../shared/types.ts';
@@ -14,10 +15,54 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, '..', '..', '.data');
 const NOTIFICATIONS_FILE = path.join(DATA_DIR, 'tapenaka-notifications.json');
 
+export const DEFAULT_GUEST_PLAYER_NOTICE: GuestPlayerNoticeConfig = {
+  enabled: false,
+  message: '',
+  ctaLabel: '',
+  ctaPath: '/auth',
+};
+
+function sanitizeNoticeText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '').trim().slice(0, maxLen);
+}
+
+function sanitizeNoticePath(raw: unknown): string {
+  if (typeof raw !== 'string') return '/auth';
+  const trimmed = raw.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 240);
+  if (!trimmed) return '/auth';
+  if (/^\/(?!\/)[^\s"'<>]*$/.test(trimmed)) return trimmed;
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      return '/auth';
+    }
+  }
+  return '/auth';
+}
+
+function normalizeGuestPlayerNotice(raw: unknown): GuestPlayerNoticeConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_GUEST_PLAYER_NOTICE };
+  }
+  const r = raw as Record<string, unknown>;
+  return {
+    enabled: r.enabled === true,
+    message: sanitizeNoticeText(r.message, 1000),
+    ctaLabel: sanitizeNoticeText(r.ctaLabel, 60),
+    ctaPath: sanitizeNoticePath(r.ctaPath),
+  };
+}
+
 interface NotificationsDatabase {
   notifications: NotificationRecord[];
   guestNotifications?: NotificationRecord[];
   adminBroadcasts?: AdminBroadcastRecord[];
+  guestPlayerNotice?: GuestPlayerNoticeConfig;
 }
 
 function loadNotificationsDb(): NotificationsDatabase {
@@ -29,9 +74,15 @@ function loadNotificationsDb(): NotificationsDatabase {
         ? parsed.guestNotifications
         : [],
       adminBroadcasts: Array.isArray(parsed.adminBroadcasts) ? parsed.adminBroadcasts : [],
+      guestPlayerNotice: normalizeGuestPlayerNotice(parsed.guestPlayerNotice),
     };
   }
-  return { notifications: [], guestNotifications: [], adminBroadcasts: [] };
+  return {
+    notifications: [],
+    guestNotifications: [],
+    adminBroadcasts: [],
+    guestPlayerNotice: { ...DEFAULT_GUEST_PLAYER_NOTICE },
+  };
 }
 
 function saveNotificationsDb(state: NotificationsDatabase): void {
@@ -199,5 +250,16 @@ export function clearUserNotifications(userId: string, onlyRead = false): void {
 
 export function cleanupUserNotifications(userId: string): void {
   clearUserNotifications(userId, false);
+}
+
+export function getGuestPlayerNotice(): GuestPlayerNoticeConfig {
+  return normalizeGuestPlayerNotice(notificationsDb.guestPlayerNotice);
+}
+
+export function updateGuestPlayerNotice(input: unknown): GuestPlayerNoticeConfig {
+  const next = normalizeGuestPlayerNotice(input);
+  notificationsDb.guestPlayerNotice = next;
+  saveNotificationsDb(notificationsDb);
+  return next;
 }
 

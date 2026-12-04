@@ -200,12 +200,14 @@ import {
   createGuestNotification,
   createNotification,
   deleteGuestNotification,
+  getGuestPlayerNotice,
   listAdminBroadcasts,
   listGuestNotifications,
   listUserNotifications,
   markAllNotificationsRead,
   markNotificationRead,
   recordAdminBroadcast,
+  updateGuestPlayerNotice,
 } from './src/server/notificationsStore.ts';
 import {
   deletePushSubscriptionsForUser,
@@ -1207,12 +1209,18 @@ const DEFAULT_SITE_CONFIG: SiteConfig = {
 };
 
 async function getSiteConfig(): Promise<SiteConfig> {
+  const guestPlayerNotice = getGuestPlayerNotice();
   const local: SiteConfig = {
     siteName: (db.settings.site_name || DEFAULT_SITE_CONFIG.siteName).trim() || DEFAULT_SITE_CONFIG.siteName,
     faviconUrl: (db.settings.favicon_url || DEFAULT_SITE_CONFIG.faviconUrl).trim() || DEFAULT_SITE_CONFIG.faviconUrl,
+    guestPlayerNotice,
   };
   if (isSupabaseEnabled()) {
-    return sbGetSiteConfig(local);
+    const sbSite = await sbGetSiteConfig(local);
+    return {
+      ...sbSite,
+      guestPlayerNotice,
+    };
   }
   return local;
 }
@@ -6542,7 +6550,7 @@ export async function createApiApp(): Promise<express.Express> {
   });
 
   app.get('/api/site/config', async (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, must-revalidate');
     res.json(await getSiteConfig());
   });
 
@@ -6690,7 +6698,15 @@ export async function createApiApp(): Promise<express.Express> {
       broadcasts: listAdminBroadcasts(),
       guestNotifications: listGuestNotifications(),
       pushStats: getPushStats(),
+      guestPlayerNotice: getGuestPlayerNotice(),
     });
+  });
+
+  app.put('/api/admin/notifications/guest-player-notice', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const guestPlayerNotice = updateGuestPlayerNotice(req.body ?? {});
+    res.json({ ok: true, guestPlayerNotice });
   });
 
   app.delete('/api/admin/notifications/guest/:id', async (req, res) => {

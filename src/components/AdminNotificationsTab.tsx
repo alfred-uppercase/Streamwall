@@ -6,6 +6,7 @@ import {
   Crown,
   Globe,
   Megaphone,
+  Save,
   Search,
   Send,
   Trash2,
@@ -15,7 +16,11 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { AdminNotificationTarget, AdminUserSummary } from '../shared/types';
+import type {
+  AdminNotificationTarget,
+  AdminUserSummary,
+  GuestPlayerNoticeConfig,
+} from '../shared/types';
 import { api } from '../lib/client';
 import { ProCrownBadge, UserAvatar } from './UserAvatar';
 
@@ -90,6 +95,36 @@ export function AdminNotificationsTab({
     },
   });
 
+  const [guestNotice, setGuestNotice] = useState<GuestPlayerNoticeConfig>({
+    enabled: false,
+    message: '',
+    ctaLabel: '',
+    ctaPath: '/auth',
+  });
+
+  useEffect(() => {
+    if (historyQuery.data?.guestPlayerNotice) {
+      setGuestNotice(historyQuery.data.guestPlayerNotice);
+    }
+  }, [historyQuery.data?.guestPlayerNotice]);
+
+  const saveGuestNoticeMutation = useMutation({
+    mutationFn: () => api.adminSaveGuestPlayerNotice(guestNotice),
+    onSuccess: (res) => {
+      setGuestNotice(res.guestPlayerNotice);
+      void queryClient.invalidateQueries({ queryKey: ['admin-notifications-history'] });
+      void queryClient.invalidateQueries({ queryKey: ['site-config'] });
+      toast.success(
+        res.guestPlayerNotice.enabled
+          ? 'Message invité enregistré et activé.'
+          : 'Message invité enregistré (masqué).'
+      );
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Enregistrement impossible');
+    },
+  });
+
   const deleteGuestNotifMutation = useMutation({
     mutationFn: (id: string) => api.adminDeleteGuestNotification(id),
     onSuccess: () => {
@@ -139,8 +174,9 @@ export function AdminNotificationsTab({
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
-      {/* Compose Admin Notification */}
-      <section className="rounded-xl border border-border bg-card p-6 space-y-5 lg:col-span-2">
+      {/* Left Column: Compose Admin Notification + Guest Detail Notice */}
+      <div className="space-y-6 lg:col-span-2">
+        <section className="rounded-xl border border-border bg-card p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
           <div className="flex items-center gap-3">
             <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background text-primary">
@@ -451,7 +487,121 @@ export function AdminNotificationsTab({
             </button>
           </div>
         </form>
-      </section>
+        </section>
+
+        {/* Guest Player Notice on Detail Page */}
+        <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+            <div className="flex items-center gap-3">
+              <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background text-primary">
+                <UserRound className="size-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-lg font-semibold text-foreground">
+                  Message invité (fiche film / série)
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Texte optionnel affiché sous les boutons « Regarder » pour les visiteurs non connectés.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveGuestNoticeMutation.mutate();
+            }}
+            className="space-y-4"
+          >
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-background/60 px-3.5 py-2.5 text-xs">
+              <input
+                type="checkbox"
+                checked={guestNotice.enabled}
+                onChange={(e) =>
+                  setGuestNotice((prev) => ({ ...prev, enabled: e.target.checked }))
+                }
+                className="size-4 accent-primary"
+              />
+              <div>
+                <span className="font-semibold text-foreground">
+                  Afficher ce message aux visiteurs invités
+                </span>
+                <p className="text-[11px] text-muted-foreground">
+                  Décochez cette case pour retirer complètement le message des fiches films et séries.
+                </p>
+              </div>
+            </label>
+
+            <label className="block text-xs">
+              <span className="mb-1.5 block font-medium text-foreground">Message affiché</span>
+              <textarea
+                rows={3}
+                maxLength={1000}
+                value={guestNotice.message}
+                onChange={(e) =>
+                  setGuestNotice((prev) => ({ ...prev, message: e.target.value }))
+                }
+                placeholder="Ex. Connectez-vous pour profiter de votre liste de favoris et de la reprise automatique."
+                className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none"
+              />
+            </label>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs">
+                <span className="mb-1.5 block font-medium text-foreground">
+                  Texte du lien à la suite (optionnel)
+                </span>
+                <input
+                  maxLength={60}
+                  value={guestNotice.ctaLabel}
+                  onChange={(e) =>
+                    setGuestNotice((prev) => ({ ...prev, ctaLabel: e.target.value }))
+                  }
+                  placeholder="Ex. Se connecter"
+                  className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                />
+              </label>
+
+              <label className="block text-xs">
+                <span className="mb-1.5 block font-medium text-foreground">
+                  Destination du lien (optionnel)
+                </span>
+                <input
+                  maxLength={240}
+                  value={guestNotice.ctaPath}
+                  onChange={(e) =>
+                    setGuestNotice((prev) => ({ ...prev, ctaPath: e.target.value }))
+                  }
+                  placeholder="/auth"
+                  className="w-full rounded-lg border border-input bg-background px-3.5 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={saveGuestNoticeMutation.isPending}
+                className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+              >
+                <Save className="size-3.5" />
+                <span>
+                  {saveGuestNoticeMutation.isPending
+                    ? 'Enregistrement…'
+                    : 'Enregistrer le message invité'}
+                </span>
+              </button>
+
+              {guestNotice.enabled && guestNotice.message.trim() && (
+                <span className="text-[11px] font-medium text-emerald-400">
+                  Actif sur les fiches
+                </span>
+              )}
+            </div>
+          </form>
+        </section>
+      </div>
 
       {/* Sent Broadcast History & Active Guest Notifications */}
       <div className="space-y-6">

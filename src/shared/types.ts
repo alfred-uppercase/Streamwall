@@ -408,9 +408,17 @@ export interface AdminBroadcastRecord {
   createdAt: string;
 }
 
+export interface GuestPlayerNoticeConfig {
+  enabled: boolean;
+  message: string;
+  ctaLabel: string;
+  ctaPath: string;
+}
+
 export interface SiteConfig {
   siteName: string;
   faviconUrl: string;
+  guestPlayerNotice?: GuestPlayerNoticeConfig;
 }
 
 export interface NotificationRecord {

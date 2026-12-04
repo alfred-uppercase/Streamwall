@@ -1694,5 +1694,48 @@ test('homeSectionsStore & homeSectionsService support editable builtin_last_seri
   }
 });
 
+test('notificationsStore guestPlayerNotice defaults disabled, sanitizes input, and rejects unsafe CTA links', async () => {
+  const { DEFAULT_GUEST_PLAYER_NOTICE, getGuestPlayerNotice, updateGuestPlayerNotice } =
+    await import('../src/server/notificationsStore.ts');
 
+  const initial = getGuestPlayerNotice();
+  assert.equal(initial.enabled, false);
+  assert.equal(initial.message, '');
+  assert.equal(initial.ctaLabel, '');
+  assert.equal(initial.ctaPath, '/auth');
 
+  try {
+    const updated = updateGuestPlayerNotice({
+      enabled: true,
+      message: 'Message invité\x00 personnalisé pour tester l’affichage.\nDeuxième ligne.',
+      ctaLabel: 'Passer\x07 Pro',
+      ctaPath: 'javascript:alert(1)',
+    });
+    assert.equal(updated.enabled, true);
+    assert.equal(
+      updated.message,
+      'Message invité personnalisé pour tester l’affichage.\nDeuxième ligne.'
+    );
+    assert.equal(updated.ctaLabel, 'Passer Pro');
+    assert.equal(updated.ctaPath, '/auth');
+
+    const protocolRel = updateGuestPlayerNotice({
+      enabled: true,
+      message: 'Offre spéciale',
+      ctaLabel: 'Voir',
+      ctaPath: '//evil.example.com/phish',
+    });
+    assert.equal(protocolRel.ctaPath, '/auth');
+
+    const safeExternal = updateGuestPlayerNotice({
+      enabled: true,
+      message: 'Offre externe',
+      ctaLabel: 'Découvrir',
+      ctaPath: 'https://streamwall.example.com/tarifs',
+    });
+    assert.equal(safeExternal.ctaPath, 'https://streamwall.example.com/tarifs');
+    assert.deepEqual(getGuestPlayerNotice(), safeExternal);
+  } finally {
+    updateGuestPlayerNotice({ ...DEFAULT_GUEST_PLAYER_NOTICE });
+  }
+});
