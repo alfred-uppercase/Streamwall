@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -13,6 +13,8 @@ import {
   Flag,
   Globe,
   Lock,
+  Maximize2,
+  Minimize2,
   Play,
   Server,
   Star,
@@ -29,6 +31,11 @@ import { api, useAuth } from '../lib/client';
 import { useDocumentTitle } from '../lib/siteConfig';
 import { CommentsSection } from '../components/CommentsSection';
 import { FavoriteButton } from '../components/PosterCard';
+import {
+  isFullscreenActive,
+  toggleElementFullscreen,
+  unlockScreenOrientation,
+} from '../lib/orientation';
 
 const FALLBACK_CINEMA_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1794922115112.jpg';
 
@@ -135,6 +142,8 @@ export function CustomDetailPage() {
   const [descExpanded, setDescExpanded] = useState(false);
   const [playerModalOpen, setPlayerModalOpen] = useState(false);
   const [selectedPlayerIdx, setSelectedPlayerIdx] = useState(0);
+  const watchModalRef = useRef<HTMLDivElement>(null);
+  const [watchFullscreen, setWatchFullscreen] = useState(false);
 
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [guestAuthAlertOpen, setGuestAuthAlertOpen] = useState(false);
@@ -155,6 +164,20 @@ export function CustomDetailPage() {
     setGuestAuthAlertOpen(false);
     setLockedDownloadPrompt(null);
   }, [slug, itemKey]);
+
+  useEffect(() => {
+    unlockScreenOrientation();
+    const syncFs = () => {
+      setWatchFullscreen(isFullscreenActive());
+      unlockScreenOrientation();
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, [playerModalOpen]);
 
   useEffect(() => {
     if (!playerModalOpen && !reportModalOpen && !guestAuthAlertOpen && !lockedDownloadPrompt) return;
@@ -645,6 +668,7 @@ export function CustomDetailPage() {
       {/* Fullscreen Player Modal */}
       {playerModalOpen && activePlayer && (
         <div
+          ref={watchModalRef}
           role="dialog"
           aria-modal="true"
           aria-label={`Lecture de ${item.titre}`}
@@ -677,6 +701,21 @@ export function CustomDetailPage() {
             )}
 
             <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void toggleElementFullscreen(watchModalRef.current)}
+                title={watchFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              >
+                {watchFullscreen ? (
+                  <Minimize2 className="size-3.5" />
+                ) : (
+                  <Maximize2 className="size-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {watchFullscreen ? 'Réduire' : 'Plein écran'}
+                </span>
+              </button>
               {mod.sections.detailShowReportButton && (
                 <button
                   type="button"
@@ -690,7 +729,12 @@ export function CustomDetailPage() {
               )}
               <button
                 type="button"
-                onClick={() => setPlayerModalOpen(false)}
+                onClick={() => {
+                  if (isFullscreenActive()) {
+                    void toggleElementFullscreen(watchModalRef.current);
+                  }
+                  setPlayerModalOpen(false);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
               >
                 <X className="size-4" />

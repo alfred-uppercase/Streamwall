@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -12,6 +12,8 @@ import {
   Film,
   Flag,
   Lock,
+  Maximize2,
+  Minimize2,
   Play,
   Search,
   SkipForward,
@@ -35,6 +37,11 @@ import { api, useAuth, useSetWatchingItem } from '../lib/client';
 import { useDocumentTitle, useSiteConfig } from '../lib/siteConfig';
 import { FavoriteButton, PosterCard } from '../components/PosterCard';
 import { CommentsSection } from '../components/CommentsSection';
+import {
+  isFullscreenActive,
+  toggleElementFullscreen,
+  unlockScreenOrientation,
+} from '../lib/orientation';
 
 const FALLBACK_CINEMA_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1794922115112.jpg';
 
@@ -182,6 +189,8 @@ export function DetailPage() {
   const [playerUrl, setPlayerUrl] = useState<string | null>(null);
   const [modal, setModal] = useState<'watch' | 'trailer' | null>(null);
   const [preparingPlayer, setPreparingPlayer] = useState(false);
+  const watchModalRef = useRef<HTMLDivElement>(null);
+  const [watchFullscreen, setWatchFullscreen] = useState(false);
 
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [guestAuthAlertOpen, setGuestAuthAlertOpen] = useState(false);
@@ -217,6 +226,7 @@ export function DetailPage() {
     queryFn: () => api.details(type, id),
     enabled: Boolean(id) && !authLoading,
     staleTime: 30_000,
+    retry: false,
   });
 
   const memberQuery = useQuery({
@@ -227,7 +237,13 @@ export function DetailPage() {
   });
 
   const item = detailQuery.data?.item ?? null;
-  useDocumentTitle(item ? item.titre : TYPE_LABELS[type] ?? 'Détails');
+  useDocumentTitle(
+    item
+      ? item.titre
+      : detailQuery.isError
+        ? 'Catalogue introuvable'
+        : TYPE_LABELS[type] ?? 'Détails'
+  );
   const episodes = useMemo(() => detailQuery.data?.episodes ?? [], [detailQuery.data?.episodes]);
 
   // Group episodes by season
@@ -345,6 +361,33 @@ export function DetailPage() {
       tmdbId: item.tmdbId,
     };
   }, [item, effectiveType]);
+
+  const isNotFound =
+    !authLoading &&
+    !detailQuery.isLoading &&
+    Boolean(detailQuery.isError || !detailQuery.data || !item || !normalizedItem);
+
+  const latestFallbackQuery = useQuery({
+    queryKey: ['home', 'latest-fallback'],
+    queryFn: () => api.home(),
+    enabled: isNotFound,
+    staleTime: 60_000,
+  });
+  const latestFallbackItems = (latestFallbackQuery.data?.latest ?? []).slice(0, 12);
+
+  useEffect(() => {
+    unlockScreenOrientation();
+    const syncFs = () => {
+      setWatchFullscreen(isFullscreenActive());
+      unlockScreenOrientation();
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, [modal]);
 
   const launchPlayer = useCallback(
     async (seasonNum: number, episodeNum: number) => {
@@ -514,17 +557,55 @@ export function DetailPage() {
 
   if (detailQuery.isError || !detailData || !item || !normalizedItem) {
     return (
-      <main className="mx-auto max-w-7xl px-4 pt-24 pb-16 text-center sm:px-6 sm:pt-28">
-        <h1 className="font-display text-3xl font-bold text-foreground">Titre introuvable</h1>
-        <p className="mt-2 mb-6 text-sm text-muted-foreground">
-          Ce contenu n’existe pas ou le serveur de catalogue ne répond pas.
-        </p>
-        <Link
-          to="/catalogue"
-          className="inline-flex rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground"
-        >
-          Retour au catalogue
-        </Link>
+      <main className="mx-auto max-w-7xl space-y-12 px-4 pt-24 pb-16 sm:px-6 sm:pt-28">
+        <section className="mx-auto max-w-xl rounded-2xl border border-border bg-card/70 px-6 py-10 text-center shadow-lg">
+          <div className="mx-auto mb-4 grid size-14 place-items-center rounded-full border border-border bg-background text-primary">
+            <Film className="size-7" />
+          </div>
+          <h1 className="font-display text-3xl font-bold text-foreground">Catalogue introuvable</h1>
+          <p className="mt-2.5 mb-6 text-sm text-muted-foreground">
+            Ce titre a été désactivé ou n’est plus disponible dans le catalogue.
+          </p>
+          <Link
+            to="/catalogue"
+            className="inline-flex rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            Retour au catalogue
+          </Link>
+        </section>
+
+        <section className="space-y-5">
+          <div className="flex items-center justify-between gap-4">
+            <h2 className="font-display text-2xl font-bold text-foreground">Derniers ajouts</h2>
+            <Link
+              to="/catalogue"
+              className="text-sm font-medium text-primary hover:underline"
+            >
+              Tout le catalogue →
+            </Link>
+          </div>
+
+          {latestFallbackQuery.isLoading ? (
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-5 md:grid-cols-4 lg:grid-cols-6">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="aspect-[2/3] animate-pulse rounded-lg border border-border bg-card"
+                />
+              ))}
+            </div>
+          ) : latestFallbackItems.length > 0 ? (
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-5 md:grid-cols-4 lg:grid-cols-6">
+              {latestFallbackItems.map((entry) => (
+                <PosterCard key={`${entry.item_type}-${entry.id}`} item={entry} />
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Aucun ajout récent disponible pour le moment.
+            </p>
+          )}
+        </section>
       </main>
     );
   }
@@ -1131,6 +1212,7 @@ export function DetailPage() {
       {/* Fullscreen Watch Modal */}
       {modal === 'watch' && playerUrl && (
         <div
+          ref={watchModalRef}
           role="dialog"
           aria-modal="true"
           aria-label={`Lecture de ${item.titre}`}
@@ -1163,6 +1245,21 @@ export function DetailPage() {
               )}
               <button
                 type="button"
+                onClick={() => void toggleElementFullscreen(watchModalRef.current)}
+                title={watchFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              >
+                {watchFullscreen ? (
+                  <Minimize2 className="size-3.5" />
+                ) : (
+                  <Maximize2 className="size-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {watchFullscreen ? 'Réduire' : 'Plein écran'}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => openReportModal(activeEpisode.season, activeEpisode.episode)}
                 title="Signaler un lien cassé ou mauvais épisode"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-zinc-800 whitespace-nowrap shrink-0"
@@ -1173,6 +1270,9 @@ export function DetailPage() {
               <button
                 type="button"
                 onClick={() => {
+                  if (isFullscreenActive()) {
+                    void toggleElementFullscreen(watchModalRef.current);
+                  }
                   setWatchingItem(null);
                   setModal(null);
                 }}

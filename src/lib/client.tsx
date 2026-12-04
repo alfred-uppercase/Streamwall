@@ -544,6 +544,7 @@ export const api = {
       origin: string;
       catalogueApiUrl?: string;
       sliderApiUrl?: string;
+      detailApiUrl?: string;
       embedProvider: string;
       players: PlayerTemplates;
       tmdbApiKey: string;
@@ -656,8 +657,16 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ origin }),
     }),
-  adminSaveCoreApis: (payload: { catalogueApiUrl: string; sliderApiUrl: string }) =>
-    apiRequest<{ catalogueApiUrl: string; sliderApiUrl: string }>('/api/admin/settings/core-apis', {
+  adminSaveCoreApis: (payload: {
+    catalogueApiUrl: string;
+    sliderApiUrl: string;
+    detailApiUrl: string;
+  }) =>
+    apiRequest<{
+      catalogueApiUrl: string;
+      sliderApiUrl: string;
+      detailApiUrl: string;
+    }>('/api/admin/settings/core-apis', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
@@ -838,7 +847,7 @@ export const api = {
     }),
   adminHealthCheck: (
     origin?: string,
-    overrides?: { catalogueApiUrl?: string; sliderApiUrl?: string }
+    overrides?: { catalogueApiUrl?: string; sliderApiUrl?: string; detailApiUrl?: string }
   ) =>
     apiRequest<ApiHealthReport>('/api/admin/health-check', {
       method: 'POST',
@@ -846,6 +855,7 @@ export const api = {
         origin,
         ...(overrides?.catalogueApiUrl ? { catalogueApiUrl: overrides.catalogueApiUrl } : {}),
         ...(overrides?.sliderApiUrl ? { sliderApiUrl: overrides.sliderApiUrl } : {}),
+        ...(overrides?.detailApiUrl ? { detailApiUrl: overrides.detailApiUrl } : {}),
       }),
     }),
   adminAnalytics: (params: { period: AnalyticsPeriodKey; start?: string; end?: string }) => {

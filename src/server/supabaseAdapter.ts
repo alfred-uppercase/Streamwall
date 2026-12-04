@@ -330,6 +330,14 @@ export async function sbGetApiOrigin(fallbackOrigin: string): Promise<string> {
   });
 }
 
+function isValidCoreEndpointPathOrUrl(val: string): boolean {
+  if (!val) return false;
+  if (val.startsWith('/')) {
+    return !val.startsWith('//') && /^\/[^\s"'<>]+$/.test(val);
+  }
+  return /^https?:\/\/[^/\s]+/.test(val);
+}
+
 export async function sbGetCatalogueApiUrl(fallbackUrl: string): Promise<string> {
   const cached = getSbCached<string>('catalogue_api_url');
   if (cached) return cached;
@@ -344,7 +352,7 @@ export async function sbGetCatalogueApiUrl(fallbackUrl: string): Promise<string>
         .eq('key', 'catalogue_api_url')
         .maybeSingle();
       const val = typeof data?.value === 'string' ? data.value.trim() : '';
-      if (val && (/^\/api\/[^\s"'<>]+$/.test(val) || /^https?:\/\/[^/\s]+/.test(val))) {
+      if (isValidCoreEndpointPathOrUrl(val)) {
         return setSbCached('catalogue_api_url', val);
       }
     } catch {
@@ -368,13 +376,37 @@ export async function sbGetSliderApiUrl(fallbackUrl: string): Promise<string> {
         .eq('key', 'slider_api_url')
         .maybeSingle();
       const val = typeof data?.value === 'string' ? data.value.trim() : '';
-      if (val && (/^\/api\/[^\s"'<>]+$/.test(val) || /^https?:\/\/[^/\s]+/.test(val))) {
+      if (isValidCoreEndpointPathOrUrl(val)) {
         return setSbCached('slider_api_url', val);
       }
     } catch {
       // Fall back gracefully
     }
     return setSbCached('slider_api_url', fallbackUrl);
+  });
+}
+
+export async function sbGetDetailApiUrl(fallbackUrl: string): Promise<string> {
+  const cached = getSbCached<string>('detail_api_url');
+  if (cached) return cached;
+  return sbCoalescer.run('setting:detail_api_url', async () => {
+    const recheck = getSbCached<string>('detail_api_url');
+    if (recheck) return recheck;
+    try {
+      const sb = createAnonClient();
+      const { data } = await sb
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'detail_api_url')
+        .maybeSingle();
+      const val = typeof data?.value === 'string' ? data.value.trim() : '';
+      if (isValidCoreEndpointPathOrUrl(val)) {
+        return setSbCached('detail_api_url', val);
+      }
+    } catch {
+      // Fall back gracefully
+    }
+    return setSbCached('detail_api_url', fallbackUrl);
   });
 }
 

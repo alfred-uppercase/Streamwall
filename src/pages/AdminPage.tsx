@@ -221,6 +221,7 @@ export function AdminPage() {
   const [originInput, setOriginInput] = useState('');
   const [catalogueApiUrlInput, setCatalogueApiUrlInput] = useState('/api/korotoko.php');
   const [sliderApiUrlInput, setSliderApiUrlInput] = useState('/api/api_slider.php');
+  const [detailApiUrlInput, setDetailApiUrlInput] = useState('/details_api.php');
   const coreApisInitRef = useRef(false);
   const [embedProviderInput, setEmbedProviderInput] = useState('');
   const [tmdbKeyInput, setTmdbKeyInput] = useState('');
@@ -259,6 +260,7 @@ export function AdminPage() {
     coreApisInitRef.current = true;
     setCatalogueApiUrlInput(settingsQuery.data.catalogueApiUrl || '/api/korotoko.php');
     setSliderApiUrlInput(settingsQuery.data.sliderApiUrl || '/api/api_slider.php');
+    setDetailApiUrlInput(settingsQuery.data.detailApiUrl || '/details_api.php');
   }, [settingsQuery.data]);
 
   useEffect(() => {
@@ -312,15 +314,20 @@ export function AdminPage() {
   });
 
   const saveCoreApisMutation = useMutation({
-    mutationFn: (payload: { catalogueApiUrl: string; sliderApiUrl: string }) =>
-      api.adminSaveCoreApis(payload),
+    mutationFn: (payload: {
+      catalogueApiUrl: string;
+      sliderApiUrl: string;
+      detailApiUrl: string;
+    }) => api.adminSaveCoreApis(payload),
     onSuccess: (res) => {
       setCatalogueApiUrlInput(res.catalogueApiUrl);
       setSliderApiUrlInput(res.sliderApiUrl);
+      setDetailApiUrlInput(res.detailApiUrl);
       void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['home'] });
       void queryClient.invalidateQueries({ queryKey: ['catalogue'] });
-      toast.success('APIs Catalogue & Hero Slider enregistrées');
+      void queryClient.invalidateQueries({ queryKey: ['details'] });
+      toast.success('APIs Catalogue, Détails & Hero Slider enregistrées');
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'URL API invalide'),
   });
@@ -378,10 +385,12 @@ export function AdminPage() {
       origin?: string;
       catalogueApiUrl?: string;
       sliderApiUrl?: string;
+      detailApiUrl?: string;
     }) =>
       api.adminHealthCheck(vars?.origin, {
         catalogueApiUrl: vars?.catalogueApiUrl,
         sliderApiUrl: vars?.sliderApiUrl,
+        detailApiUrl: vars?.detailApiUrl,
       }),
     onSuccess: (report) => setHealthReport(report),
     onError: () => toast.error('Échec du diagnostic distant'),
@@ -860,6 +869,7 @@ export function AdminPage() {
                     origin: originInput.trim(),
                     catalogueApiUrl: catalogueApiUrlInput.trim(),
                     sliderApiUrl: sliderApiUrlInput.trim(),
+                    detailApiUrl: detailApiUrlInput.trim(),
                   })
                 }
                 className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent whitespace-nowrap shrink-0"
@@ -874,13 +884,14 @@ export function AdminPage() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
-                  API Catalogue (Tous mes films) & API Hero Slider
+                  API Catalogue (Tous mes films), Fiche Détail & Hero Slider
                 </h2>
                 <p className="text-sm text-muted-foreground">
-                  Configurez les endpoints qui alimentent la page{' '}
-                  <code className="font-mono text-primary">/catalogue</code> (« Tous mes films », séries & animés, section « Derniers ajouts ») et le carrousel{' '}
+                  Configurez les endpoints qui alimentent{' '}
+                  <code className="font-mono text-primary">/catalogue</code> (« Tous mes films », séries & animés), la fiche détail d’un titre (avec prise en charge de{' '}
+                  <code className="font-mono text-primary">visible = 1</code>) et le carrousel{' '}
                   <strong className="font-medium text-foreground">Hero Slider</strong> en haut de l’accueil. Indiquez un chemin relatif au domaine source (ex.{' '}
-                  <code className="font-mono text-primary">/api/korotoko.php</code>) ou une URL complète HTTPS.
+                  <code className="font-mono text-primary">/details_api.php</code>) ou une URL complète HTTPS.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -909,11 +920,12 @@ export function AdminPage() {
                 saveCoreApisMutation.mutate({
                   catalogueApiUrl: catalogueApiUrlInput.trim() || '/api/korotoko.php',
                   sliderApiUrl: sliderApiUrlInput.trim() || '/api/api_slider.php',
+                  detailApiUrl: detailApiUrlInput.trim() || '/details_api.php',
                 });
               }}
               className="space-y-4"
             >
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                 <div className="space-y-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <label className="font-medium text-foreground">
@@ -942,6 +954,38 @@ export function AdminPage() {
                           catalogueApiUrlInput.trim().startsWith('/')
                             ? catalogueApiUrlInput.trim()
                             : `/${catalogueApiUrlInput.trim() || 'api/korotoko.php'}`
+                        }`}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-medium text-foreground">
+                      API Fiche Détail (Film / Série / Animé)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setDetailApiUrlInput('/details_api.php')}
+                      className="text-[11px] font-medium text-muted-foreground hover:text-primary"
+                    >
+                      Défaut (/details_api.php)
+                    </button>
+                  </div>
+                  <input
+                    required
+                    value={detailApiUrlInput}
+                    onChange={(e) => setDetailApiUrlInput(e.target.value)}
+                    placeholder="/details_api.php ou https://..."
+                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                  />
+                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                    Endpoint actif :{' '}
+                    {/^https?:\/\//i.test(detailApiUrlInput.trim())
+                      ? detailApiUrlInput.trim()
+                      : `${(originInput || 'https://streamwall.behoririka.mg').replace(/\/+$/, '')}${
+                          detailApiUrlInput.trim().startsWith('/')
+                            ? detailApiUrlInput.trim()
+                            : `/${detailApiUrlInput.trim() || 'details_api.php'}`
                         }`}
                   </p>
                 </div>
@@ -988,6 +1032,7 @@ export function AdminPage() {
                       origin: originInput.trim(),
                       catalogueApiUrl: catalogueApiUrlInput.trim(),
                       sliderApiUrl: sliderApiUrlInput.trim(),
+                      detailApiUrl: detailApiUrlInput.trim(),
                     })
                   }
                   className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent whitespace-nowrap shrink-0"
@@ -1002,7 +1047,7 @@ export function AdminPage() {
                 >
                   {saveCoreApisMutation.isPending
                     ? 'Enregistrement…'
-                    : 'Enregistrer Catalogue & Hero Slider'}
+                    : 'Enregistrer Catalogue, Détails & Slider'}
                 </button>
               </div>
             </form>

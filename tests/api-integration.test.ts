@@ -3231,9 +3231,11 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
   const initialSettings = (await initialSettingsRes.json()) as {
     catalogueApiUrl?: string;
     sliderApiUrl?: string;
+    detailApiUrl?: string;
   };
   assert.equal(initialSettings.catalogueApiUrl, '/api/korotoko.php');
   assert.equal(initialSettings.sliderApiUrl, '/api/api_slider.php');
+  assert.equal(initialSettings.detailApiUrl, '/details_api.php');
 
   const memberPutRes = await fetch(`${baseUrl}/api/admin/settings/core-apis`, {
     method: 'PUT',
@@ -3244,6 +3246,7 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
     body: JSON.stringify({
       catalogueApiUrl: 'https://core-api.example.com/custom_cat.php',
       sliderApiUrl: 'https://core-api.example.com/custom_slider.php',
+      detailApiUrl: 'https://core-api.example.com/custom_details.php',
     }),
   });
   assert.equal(memberPutRes.status, 403);
@@ -3257,6 +3260,7 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
     body: JSON.stringify({
       catalogueApiUrl: 'http://127.0.0.1/secret.php',
       sliderApiUrl: '/api/api_slider.php',
+      detailApiUrl: '/details_api.php',
     }),
   });
   assert.equal(ssrfRes.status, 400);
@@ -3276,10 +3280,19 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
               id: 77701,
               titre: 'Film Custom Catalogue',
               type: 'film',
+              visible: 1,
               poster: 'https://image.tmdb.org/t/p/w500/custom-cat.jpg',
               annee: 2025,
               qualite: '4K',
               langue: 'VF',
+            },
+            {
+              id: 77702,
+              titre: 'Film Desactive Catalogue',
+              type: 'film',
+              visible: 0,
+              poster: 'https://image.tmdb.org/t/p/w500/hidden-cat.jpg',
+              annee: 2025,
             },
           ],
         }),
@@ -3294,6 +3307,7 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
               id: 88801,
               titre: 'Hero Custom Slider Film',
               type: 'film',
+              visible: 1,
               poster: 'https://image.tmdb.org/t/p/w500/hero-poster.jpg',
               backdrop: 'https://image.tmdb.org/t/p/original/hero-bg.jpg',
               descr: 'Synopsis custom slider',
@@ -3303,6 +3317,45 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
+    }
+    if (target.startsWith('https://core-api.example.com/custom_details.php')) {
+      const parsed = new URL(target);
+      const reqId = parsed.searchParams.get('id');
+      if (reqId === '77701') {
+        return new Response(
+          JSON.stringify({
+            item: {
+              id: 77701,
+              titre: 'Film Custom Detail Visible',
+              type: 'film',
+              visible: 1,
+              descr: 'Description film visible',
+              annee: 2025,
+            },
+            cast: [],
+            related: [],
+            episodes: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (reqId === '77702') {
+        return new Response(
+          JSON.stringify({
+            item: {
+              id: 77702,
+              titre: 'Film Desactive Detail',
+              type: 'film',
+              visible: 0,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ item: null }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
     return realFetch(input, init);
   }) as typeof fetch;
@@ -3317,22 +3370,29 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
       body: JSON.stringify({
         catalogueApiUrl: 'https://core-api.example.com/custom_cat.php',
         sliderApiUrl: 'https://core-api.example.com/custom_slider.php',
+        detailApiUrl: 'https://core-api.example.com/custom_details.php',
       }),
     });
     assert.equal(saveRes.status, 200);
     const saveJson = (await saveRes.json()) as {
       catalogueApiUrl: string;
       sliderApiUrl: string;
+      detailApiUrl: string;
     };
     assert.equal(saveJson.catalogueApiUrl, 'https://core-api.example.com/custom_cat.php');
     assert.equal(saveJson.sliderApiUrl, 'https://core-api.example.com/custom_slider.php');
+    assert.equal(saveJson.detailApiUrl, 'https://core-api.example.com/custom_details.php');
 
-    const [catRes, homeRes] = await Promise.all([
+    const [catRes, homeRes, visibleDetailRes, hiddenDetailRes, emptyDetailRes] = await Promise.all([
       realFetch(`${baseUrl}/api/catalogue?type=film&page=1`),
       realFetch(`${baseUrl}/api/home`),
+      realFetch(`${baseUrl}/api/details/film/77701`),
+      realFetch(`${baseUrl}/api/details/film/77702`),
+      realFetch(`${baseUrl}/api/details/film/77703`),
     ]);
     assert.equal(catRes.status, 200);
     const catJson = (await catRes.json()) as { items: Array<{ id: string; titre: string }> };
+    assert.equal(catJson.items.length, 1);
     assert.equal(catJson.items[0]?.id, '77701');
     assert.equal(catJson.items[0]?.titre, 'Film Custom Catalogue');
 
@@ -3340,6 +3400,51 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
     const homeJson = (await homeRes.json()) as { slider: Array<{ id: string; titre: string }> };
     assert.equal(homeJson.slider[0]?.id, '88801');
     assert.equal(homeJson.slider[0]?.titre, 'Hero Custom Slider Film');
+
+    assert.equal(visibleDetailRes.status, 200);
+    const visibleDetailJson = (await visibleDetailRes.json()) as {
+      item: { id: string; titre: string };
+    };
+    assert.equal(visibleDetailJson.item.id, '77701');
+    assert.equal(visibleDetailJson.item.titre, 'Film Custom Detail Visible');
+
+    assert.equal(hiddenDetailRes.status, 404);
+    const hiddenJson = (await hiddenDetailRes.json()) as { error: string };
+    assert.equal(hiddenJson.error, 'Catalogue introuvable');
+
+    assert.equal(emptyDetailRes.status, 404);
+    const emptyJson = (await emptyDetailRes.json()) as { error: string };
+    assert.equal(emptyJson.error, 'Catalogue introuvable');
+
+    // Even if 77701 was indexed in catalogue earlier, once details_api returns empty/disabled it returns 404 (not resurrected from index)
+    await realFetch(`${baseUrl}/api/admin/settings/core-apis`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        catalogueApiUrl: 'https://core-api.example.com/custom_cat.php',
+        sliderApiUrl: 'https://core-api.example.com/custom_slider.php',
+        detailApiUrl: 'https://core-api.example.com/custom_details.php?disabled=1',
+      }),
+    });
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (target.startsWith('https://core-api.example.com/custom_details.php')) {
+        return new Response(JSON.stringify({ item: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+
+    const disabledAfterCacheRes = await realFetch(`${baseUrl}/api/details/film/77701`);
+    assert.equal(disabledAfterCacheRes.status, 404);
+    const disabledAfterCacheJson = (await disabledAfterCacheRes.json()) as { error: string };
+    assert.equal(disabledAfterCacheJson.error, 'Catalogue introuvable');
   } finally {
     globalThis.fetch = realFetch;
     await realFetch(`${baseUrl}/api/admin/settings/core-apis`, {
@@ -3351,6 +3456,7 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
       body: JSON.stringify({
         catalogueApiUrl: '/api/korotoko.php',
         sliderApiUrl: '/api/api_slider.php',
+        detailApiUrl: '/details_api.php',
       }),
     });
   }

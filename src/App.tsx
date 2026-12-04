@@ -21,6 +21,7 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { PopupManager } from './components/PopupManager';
 import { WebPushAutoPrompt } from './components/WebPushAutoPrompt';
 import { AppErrorBoundary } from './components/ErrorBoundary';
+import { unlockScreenOrientation } from './lib/orientation';
 import type { MenuLinkConfig } from './shared/types';
 
 const CataloguePage = lazy(() =>
@@ -288,6 +289,17 @@ function AppWithTheme() {
 }
 
 export default function App() {
+  useEffect(() => {
+    unlockScreenOrientation();
+    const handleOrientationRefresh = () => unlockScreenOrientation();
+    document.addEventListener('fullscreenchange', handleOrientationRefresh);
+    window.addEventListener('focus', handleOrientationRefresh);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleOrientationRefresh);
+      window.removeEventListener('focus', handleOrientationRefresh);
+    };
+  }, []);
+
   return (
     <AppErrorBoundary>
       <QueryClientProvider client={queryClient}>

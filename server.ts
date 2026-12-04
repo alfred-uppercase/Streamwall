@@ -66,6 +66,7 @@ import {
   sbGetApiOrigin,
   sbGetCatalogueApiUrl,
   sbGetComments,
+  sbGetDetailApiUrl,
   sbGetEmbedProvider,
   sbGetFilmDownloadApiUrl,
   sbGetFilmDownloadMessage,
@@ -339,6 +340,7 @@ const DEFAULT_ORIGIN = (process.env.STREAMWALL_API_ORIGIN || 'https://streamwall
 );
 const DEFAULT_CATALOGUE_API_URL = '/api/korotoko.php';
 const DEFAULT_SLIDER_API_URL = '/api/api_slider.php';
+const DEFAULT_DETAIL_API_URL = '/details_api.php';
 const DEFAULT_TMDB_API_KEY = (
   process.env.TMDB_API_KEY || 'cba03e8974108acd7a3b1442dccc6712'
 ).trim();
@@ -408,6 +410,7 @@ interface DatabaseShape {
     api_origin: string;
     catalogue_api_url?: string;
     slider_api_url?: string;
+    detail_api_url?: string;
     embed_provider?: string;
     tmdb_api_key?: string;
     pinoy_api_url?: string;
@@ -817,6 +820,7 @@ function createSeedDb(): DatabaseShape {
       api_origin: DEFAULT_ORIGIN,
       catalogue_api_url: DEFAULT_CATALOGUE_API_URL,
       slider_api_url: DEFAULT_SLIDER_API_URL,
+      detail_api_url: DEFAULT_DETAIL_API_URL,
       embed_provider: DEFAULT_ORIGIN,
       tmdb_api_key: DEFAULT_TMDB_API_KEY,
       pinoy_api_url: DEFAULT_PINOY_API_URL,
@@ -1078,6 +1082,39 @@ async function getSliderApiUrl(): Promise<string> {
     return sbGetSliderApiUrl(localUrl);
   }
   return localUrl;
+}
+
+async function getDetailApiUrl(): Promise<string> {
+  const localUrl = (db.settings.detail_api_url || DEFAULT_DETAIL_API_URL).trim() || DEFAULT_DETAIL_API_URL;
+  if (isSupabaseEnabled()) {
+    return sbGetDetailApiUrl(localUrl);
+  }
+  return localUrl;
+}
+
+function validateCoreEndpointUrl(
+  rawUrl: unknown,
+  required = false,
+  example = '/api/korotoko.php'
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
+  if (!trimmed) {
+    if (required) return { ok: false, error: "URL d'endpoint API requise." };
+    return { ok: true, url: '' };
+  }
+  if (trimmed.length > 500) {
+    return { ok: false, error: "URL d'endpoint API trop longue (max 500 caractères)." };
+  }
+  if (trimmed.startsWith('/')) {
+    if (/^\/[a-zA-Z0-9/._?&=%+-]+$/.test(trimmed) && !trimmed.startsWith('//')) {
+      return { ok: true, url: trimmed };
+    }
+    return {
+      ok: false,
+      error: `Chemin relatif invalide (ex : ${example}).`,
+    };
+  }
+  return validatePinoyApiUrl(trimmed);
 }
 
 function resolveCoreEndpointUrl(endpoint: string, origin: string, fallbackPath: string): string {
@@ -1497,6 +1534,38 @@ function getIndexedCatalogEntry(type: ItemType, id: string): IndexedCatalogEntry
   );
 }
 
+function unindexCatalogEntry(id: string): void {
+  if (!id) return;
+  catalogIndex.delete(`film:${id}`);
+  catalogIndex.delete(`serie:${id}`);
+  catalogIndex.delete(`anime:${id}`);
+}
+
+function isExplicitlyVisibleFlag(val: unknown): boolean {
+  if (val === undefined || val === null || val === '') return true;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val === 1;
+  if (typeof val === 'string') {
+    const norm = val.trim().toLowerCase();
+    if (!norm) return true;
+    if (['0', 'false', 'no', 'non', 'off', 'disabled', 'hidden'].includes(norm)) return false;
+    if (['1', 'true', 'yes', 'oui', 'on'].includes(norm)) return true;
+    const num = Number(norm);
+    if (Number.isFinite(num)) return num === 1;
+  }
+  return true;
+}
+
+function isUpstreamItemVisible(
+  raw?: Record<string, unknown> | null,
+  topLevelVisible?: unknown
+): boolean {
+  if (!isExplicitlyVisibleFlag(topLevelVisible)) return false;
+  if (!raw) return true;
+  if ('visible' in raw && !isExplicitlyVisibleFlag(raw.visible)) return false;
+  return true;
+}
+
 function findIndexedCatalogByTmdb(
   tmdbId: string,
   mediaType: 'film' | 'serie'
@@ -1572,7 +1641,7 @@ async function fetchKorotokoPageRaw(
     pages?: number;
     data?: Array<Record<string, unknown>>;
   };
-  const entries = (json.data ?? []).map(parseKorotokoRow);
+  const entries = (json.data ?? []).filter((r) => isUpstreamItemVisible(r)).map(parseKorotokoRow);
   return { pages: Math.max(1, Number(json.pages) || 1), entries };
 }
 
@@ -1649,7 +1718,10 @@ async function fetchUpstreamSlider(): Promise<{ items: Slide[]; live: boolean }>
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as { items?: Array<Record<string, unknown>> };
-      const items: Slide[] = (json.items ?? []).slice(0, 8).map((r) => {
+      const items: Slide[] = (json.items ?? [])
+        .filter((r) => isUpstreamItemVisible(r))
+        .slice(0, 8)
+        .map((r) => {
         const genre = (r.genre as string) || null;
         const t: ItemType = r.type === 'film' ? 'film' : /anim/i.test(genre ?? '') ? 'anime' : 'serie';
         const slide: Slide = {
@@ -1740,8 +1812,10 @@ async function fetchUpstreamCatalogue(filters: CatalogueFilters): Promise<Catalo
         approximatif?: boolean;
         data?: Array<Record<string, unknown>>;
       };
-      let items: Item[] = (json.data ?? []).map((r) => {
-        const entry = parseKorotokoRow(r);
+      let items: Item[] = (json.data ?? [])
+        .filter((r) => isUpstreamItemVisible(r))
+        .map((r) => {
+          const entry = parseKorotokoRow(r);
         return {
           id: entry.id,
           titre: entry.titre,
@@ -1889,7 +1963,9 @@ async function fetchUpstreamGenres(): Promise<string[]> {
 }
 
 interface RawUpstreamDetailJson {
-  item?: Record<string, unknown>;
+  success?: boolean;
+  visible?: unknown;
+  item?: Record<string, unknown> | null;
   cast?: Array<Record<string, unknown>>;
   related?: Array<Record<string, unknown>>;
   episodes?: Array<Record<string, unknown>>;
@@ -1898,17 +1974,28 @@ interface RawUpstreamDetailJson {
 async function queryDetailsApi(
   origin: string,
   lookupId: string,
-  endpointType: 'film' | 'serie'
-): Promise<RawUpstreamDetailJson | null> {
-  const res = await fetch(
-    `${origin}/details_api.php?id=${encodeURIComponent(lookupId)}&type=${encodeURIComponent(endpointType)}`,
-    {
-      signal: AbortSignal.timeout(10_000),
-      headers: { 'user-agent': 'Mozilla/5.0 (Tapenaka StreamWall)' },
-    }
+  endpointType: 'film' | 'serie',
+  detailEndpointOverride?: string
+): Promise<{ responded: boolean; status: number; json: RawUpstreamDetailJson | null }> {
+  const detailEndpoint = detailEndpointOverride ?? (await getDetailApiUrl());
+  const targetUrl = buildCoreEndpointWithParams(
+    detailEndpoint,
+    origin,
+    DEFAULT_DETAIL_API_URL,
+    new URLSearchParams({ id: lookupId, type: endpointType })
   );
-  if (!res.ok) return null;
-  return (await res.json().catch(() => null)) as RawUpstreamDetailJson | null;
+  const res = await fetch(targetUrl, {
+    signal: AbortSignal.timeout(10_000),
+    headers: { 'user-agent': 'Mozilla/5.0 (Tapenaka StreamWall)' },
+  });
+  if (res.status >= 500) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  if (!res.ok) {
+    return { responded: true, status: res.status, json: null };
+  }
+  const json = (await res.json().catch(() => null)) as RawUpstreamDetailJson | null;
+  return { responded: true, status: res.status, json };
 }
 
 async function fetchUpstreamDetail(
@@ -1921,8 +2008,9 @@ async function fetchUpstreamDetail(
   episodes: Episode[];
   live: boolean;
 }> {
-  const origin = await getOrigin();
-  const cacheKey = `detail:v2:${origin}:${type}:${id}`;
+  const [origin, detailEndpoint] = await Promise.all([getOrigin(), getDetailApiUrl()]);
+  const resolvedDetailBase = resolveCoreEndpointUrl(detailEndpoint, origin, DEFAULT_DETAIL_API_URL);
+  const cacheKey = `detail:v3:${resolvedDetailBase}:${type}:${id}`;
   const cached = getCached<{
     item: DetailItem | null;
     cast: CastMember[];
@@ -1945,34 +2033,77 @@ async function fetchUpstreamDetail(
     let usedEndpointType: 'film' | 'serie' = type === 'film' ? 'film' : 'serie';
 
     try {
-      let json = await queryDetailsApi(origin, id, usedEndpointType);
+      const primaryResp = await queryDetailsApi(origin, id, usedEndpointType, detailEndpoint);
+      let json = primaryResp.json;
+      let respondedCleanly = primaryResp.responded;
 
       if ((!json?.item || String(json.item.id ?? '') !== id) && type === 'anime') {
-        const filmJson = await queryDetailsApi(origin, id, 'film');
-        if (filmJson?.item && String(filmJson.item.id ?? '') === id) {
-          json = filmJson;
+        const filmResp = await queryDetailsApi(origin, id, 'film', detailEndpoint);
+        if (filmResp.json?.item && String(filmResp.json.item.id ?? '') === id) {
+          json = filmResp.json;
           usedEndpointType = 'film';
+          respondedCleanly = filmResp.responded;
+        } else {
+          respondedCleanly = respondedCleanly && filmResp.responded;
         }
       }
 
+      // When upstream responds cleanly with explicit visible != 1 or success === false or empty item,
+      // treat the item as disabled/unavailable in upstream admin — do NOT resurrect from stale index.
+      if (json?.success === false || (json && 'visible' in json && !isExplicitlyVisibleFlag(json.visible))) {
+        unindexCatalogEntry(id);
+        return { item: null, cast: [], related: [], episodes: [], live: true };
+      }
+
+      if (respondedCleanly && !json?.item) {
+        unindexCatalogEntry(id);
+        return { item: null, cast: [], related: [], episodes: [], live: true };
+      }
+
       let matchedByExactId = Boolean(json?.item && String(json.item.id ?? '') === id);
+      if (matchedByExactId && !isUpstreamItemVisible(json?.item ?? null, json?.visible)) {
+        unindexCatalogEntry(id);
+        return { item: null, cast: [], related: [], episodes: [], live: true };
+      }
+
       let indexedFallback: IndexedCatalogEntry | null = null;
 
       // Upstream details_api.php queries tmdbId BEFORE id; if another title's tmdbId matches our requested id,
       // recover the true catalog entry by its exact id instead of returning the collided title.
-      if (!matchedByExactId) {
+      if (!matchedByExactId && json?.item) {
         indexedFallback = await findCatalogEntryById(origin, type, id);
         if (indexedFallback) {
           usedEndpointType = indexedFallback.source === 'films' ? 'film' : 'serie';
           if (indexedFallback.tmdbId) {
-            const viaTmdb = await queryDetailsApi(origin, indexedFallback.tmdbId, usedEndpointType);
+            const viaTmdbResp = await queryDetailsApi(
+              origin,
+              indexedFallback.tmdbId,
+              usedEndpointType,
+              detailEndpoint
+            );
+            const viaTmdb = viaTmdbResp.json;
+            if (
+              viaTmdb?.success === false ||
+              (viaTmdb && 'visible' in viaTmdb && !isExplicitlyVisibleFlag(viaTmdb.visible))
+            ) {
+              unindexCatalogEntry(id);
+              return { item: null, cast: [], related: [], episodes: [], live: true };
+            }
             if (viaTmdb?.item && String(viaTmdb.item.id ?? '') === id) {
+              if (!isUpstreamItemVisible(viaTmdb.item, viaTmdb.visible)) {
+                unindexCatalogEntry(id);
+                return { item: null, cast: [], related: [], episodes: [], live: true };
+              }
               json = viaTmdb;
               matchedByExactId = true;
             } else if (
               viaTmdb?.item &&
               String(viaTmdb.item.tmdbId ?? '') === String(indexedFallback.tmdbId)
             ) {
+              if (!isUpstreamItemVisible(viaTmdb.item, viaTmdb.visible)) {
+                unindexCatalogEntry(id);
+                return { item: null, cast: [], related: [], episodes: [], live: true };
+              }
               // Two catalog items share the same tmdbId: keep metadata from indexedFallback and cast/episodes from viaTmdb
               json = viaTmdb;
             }
@@ -1981,6 +2112,7 @@ async function fetchUpstreamDetail(
       }
 
       if (!matchedByExactId && !indexedFallback) {
+        unindexCatalogEntry(id);
         return { item: null, cast: [], related: [], episodes: [], live: true };
       }
 
@@ -3917,8 +4049,12 @@ export async function createApiApp(): Promise<express.Express> {
       : 'film';
     const id = String(req.params.id).slice(0, 24);
     const auth = await resolveAuth(req);
-    const tmdbApiKey = await getTmdbApiKey();
-    const detailCacheKey = `enriched-detail:v2:${type}:${id}:${tmdbApiKey.slice(0, 6)}`;
+    const [tmdbApiKey, detailOrigin, detailEndpoint] = await Promise.all([
+      getTmdbApiKey(),
+      getOrigin(),
+      getDetailApiUrl(),
+    ]);
+    const detailCacheKey = `enriched-detail:v3:${detailOrigin}:${detailEndpoint}:${type}:${id}:${tmdbApiKey.slice(0, 6)}`;
 
     type CachedDetailPayload = Omit<DetailResponse, 'rating'>;
     let baseDetail = getCached<CachedDetailPayload>(detailCacheKey);
@@ -3976,7 +4112,7 @@ export async function createApiApp(): Promise<express.Express> {
     }
 
     if (!baseDetail) {
-      res.status(404).json({ error: 'Titre introuvable' });
+      res.status(404).json({ error: 'Catalogue introuvable' });
       return;
     }
 
@@ -6644,6 +6780,7 @@ export async function createApiApp(): Promise<express.Express> {
       origin: await getOrigin(),
       catalogueApiUrl: await getCatalogueApiUrl(),
       sliderApiUrl: await getSliderApiUrl(),
+      detailApiUrl: await getDetailApiUrl(),
       embedProvider: await getEmbedProvider(),
       players: await getPlayerTemplates(),
       tmdbApiKey: await getTmdbApiKey(),
@@ -7128,24 +7265,36 @@ export async function createApiApp(): Promise<express.Express> {
       req.body?.sliderApiUrl !== undefined
         ? String(req.body.sliderApiUrl).trim()
         : await getSliderApiUrl();
+    const rawDetail =
+      req.body?.detailApiUrl !== undefined
+        ? String(req.body.detailApiUrl).trim()
+        : await getDetailApiUrl();
 
     const nextCatInput = rawCat || DEFAULT_CATALOGUE_API_URL;
     const nextSliderInput = rawSlider || DEFAULT_SLIDER_API_URL;
+    const nextDetailInput = rawDetail || DEFAULT_DETAIL_API_URL;
 
-    const catCheck = validateHomeSectionEndpointUrl(nextCatInput, true);
+    const catCheck = validateCoreEndpointUrl(nextCatInput, true, DEFAULT_CATALOGUE_API_URL);
     if (!catCheck.ok) {
       res.status(400).json({ error: `API Catalogue : ${catCheck.error}` });
       return;
     }
 
-    const sliderCheck = validateHomeSectionEndpointUrl(nextSliderInput, true);
+    const sliderCheck = validateCoreEndpointUrl(nextSliderInput, true, DEFAULT_SLIDER_API_URL);
     if (!sliderCheck.ok) {
       res.status(400).json({ error: `API Hero Slider : ${sliderCheck.error}` });
       return;
     }
 
+    const detailCheck = validateCoreEndpointUrl(nextDetailInput, true, DEFAULT_DETAIL_API_URL);
+    if (!detailCheck.ok) {
+      res.status(400).json({ error: `API Fiche Détail : ${detailCheck.error}` });
+      return;
+    }
+
     db.settings.catalogue_api_url = catCheck.url;
     db.settings.slider_api_url = sliderCheck.url;
+    db.settings.detail_api_url = detailCheck.url;
     saveDb(db);
 
     if (isSupabaseEnabled() && auth.sbClient) {
@@ -7155,6 +7304,7 @@ export async function createApiApp(): Promise<express.Express> {
         await writer.from('app_settings').upsert([
           { key: 'catalogue_api_url', value: catCheck.url, updated_at: now },
           { key: 'slider_api_url', value: sliderCheck.url, updated_at: now },
+          { key: 'detail_api_url', value: detailCheck.url, updated_at: now },
         ]);
       } catch {
         // Non-fatal: SQLite persistence remains authoritative
@@ -7167,6 +7317,7 @@ export async function createApiApp(): Promise<express.Express> {
     res.json({
       catalogueApiUrl: catCheck.url,
       sliderApiUrl: sliderCheck.url,
+      detailApiUrl: detailCheck.url,
     });
   });
 
@@ -7373,13 +7524,14 @@ export async function createApiApp(): Promise<express.Express> {
   app.post('/api/admin/health-check', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
-    const [currentOrigin, currentEmbed, currentPinoyUrl, savedCatalogueUrl, savedSliderUrl] =
+    const [currentOrigin, currentEmbed, currentPinoyUrl, savedCatalogueUrl, savedSliderUrl, savedDetailUrl] =
       await Promise.all([
         getOrigin(),
         getEmbedProvider(),
         getPinoyApiUrl(),
         getCatalogueApiUrl(),
         getSliderApiUrl(),
+        getDetailApiUrl(),
       ]);
     const candidateOrigin = String(req.body?.origin ?? currentOrigin)
       .trim()
@@ -7393,15 +7545,24 @@ export async function createApiApp(): Promise<express.Express> {
       typeof req.body?.sliderApiUrl === 'string' && req.body.sliderApiUrl.trim()
         ? req.body.sliderApiUrl.trim()
         : savedSliderUrl;
+    const rawDetailOverride =
+      typeof req.body?.detailApiUrl === 'string' && req.body.detailApiUrl.trim()
+        ? req.body.detailApiUrl.trim()
+        : savedDetailUrl;
 
-    const catCheck = validateHomeSectionEndpointUrl(rawCatOverride, true);
+    const catCheck = validateCoreEndpointUrl(rawCatOverride, true, DEFAULT_CATALOGUE_API_URL);
     if (!catCheck.ok) {
       res.status(400).json({ error: `API Catalogue : ${catCheck.error}` });
       return;
     }
-    const sliderCheck = validateHomeSectionEndpointUrl(rawSliderOverride, true);
+    const sliderCheck = validateCoreEndpointUrl(rawSliderOverride, true, DEFAULT_SLIDER_API_URL);
     if (!sliderCheck.ok) {
       res.status(400).json({ error: `API Hero Slider : ${sliderCheck.error}` });
+      return;
+    }
+    const detailCheck = validateCoreEndpointUrl(rawDetailOverride, true, DEFAULT_DETAIL_API_URL);
+    if (!detailCheck.ok) {
+      res.status(400).json({ error: `API Fiche Détail : ${detailCheck.error}` });
       return;
     }
 
@@ -7416,12 +7577,18 @@ export async function createApiApp(): Promise<express.Express> {
       DEFAULT_CATALOGUE_API_URL,
       new URLSearchParams({ limit: '2', page: '1', tri: 'recent' })
     );
+    const detailResolved = buildCoreEndpointWithParams(
+      detailCheck.url,
+      candidateOrigin,
+      DEFAULT_DETAIL_API_URL,
+      new URLSearchParams({ id: '24044', type: 'film' })
+    );
 
     const targets: { name: string; url: string }[] = [
       { name: 'Hero Slider (À la une)', url: sliderResolved },
       { name: 'Catalogue & Tous les films', url: catalogueResolved },
       { name: 'Accueil historique', url: `${candidateOrigin}/api_home.php?type=all&q=` },
-      { name: 'Fiche détail', url: `${candidateOrigin}/details_api.php?id=24044&type=film` },
+      { name: 'Fiche détail', url: detailResolved },
       { name: 'Embed Film', url: `${currentEmbed}/film/54552` },
       { name: 'Embed Série', url: `${currentEmbed}/tvs/658/1/1` },
       ...(currentPinoyUrl
