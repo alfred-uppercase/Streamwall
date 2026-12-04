@@ -3207,3 +3207,151 @@ test('Admin Notifications can enable, customize, and disable the guest player no
     });
   }
 });
+
+test('Admin Configuration & API exposes and persists Catalogue (all movies) and Hero Slider API URLs safely', async () => {
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const memberAuth = (await memberLogin.json()) as { token: string };
+
+  const initialSettingsRes = await fetch(`${baseUrl}/api/admin/settings`, {
+    headers: { Authorization: `Bearer ${adminAuth.token}` },
+  });
+  assert.equal(initialSettingsRes.status, 200);
+  const initialSettings = (await initialSettingsRes.json()) as {
+    catalogueApiUrl?: string;
+    sliderApiUrl?: string;
+  };
+  assert.equal(initialSettings.catalogueApiUrl, '/api/korotoko.php');
+  assert.equal(initialSettings.sliderApiUrl, '/api/api_slider.php');
+
+  const memberPutRes = await fetch(`${baseUrl}/api/admin/settings/core-apis`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${memberAuth.token}`,
+    },
+    body: JSON.stringify({
+      catalogueApiUrl: 'https://core-api.example.com/custom_cat.php',
+      sliderApiUrl: 'https://core-api.example.com/custom_slider.php',
+    }),
+  });
+  assert.equal(memberPutRes.status, 403);
+
+  const ssrfRes = await fetch(`${baseUrl}/api/admin/settings/core-apis`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({
+      catalogueApiUrl: 'http://127.0.0.1/secret.php',
+      sliderApiUrl: '/api/api_slider.php',
+    }),
+  });
+  assert.equal(ssrfRes.status, 400);
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (target.startsWith('https://core-api.example.com/custom_cat.php')) {
+      return new Response(
+        JSON.stringify({
+          total: 1,
+          page: 1,
+          pages: 1,
+          data: [
+            {
+              id: 77701,
+              titre: 'Film Custom Catalogue',
+              type: 'film',
+              poster: 'https://image.tmdb.org/t/p/w500/custom-cat.jpg',
+              annee: 2025,
+              qualite: '4K',
+              langue: 'VF',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (target === 'https://core-api.example.com/custom_slider.php') {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 88801,
+              titre: 'Hero Custom Slider Film',
+              type: 'film',
+              poster: 'https://image.tmdb.org/t/p/w500/hero-poster.jpg',
+              backdrop: 'https://image.tmdb.org/t/p/original/hero-bg.jpg',
+              descr: 'Synopsis custom slider',
+              annee: 2026,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const saveRes = await realFetch(`${baseUrl}/api/admin/settings/core-apis`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        catalogueApiUrl: 'https://core-api.example.com/custom_cat.php',
+        sliderApiUrl: 'https://core-api.example.com/custom_slider.php',
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saveJson = (await saveRes.json()) as {
+      catalogueApiUrl: string;
+      sliderApiUrl: string;
+    };
+    assert.equal(saveJson.catalogueApiUrl, 'https://core-api.example.com/custom_cat.php');
+    assert.equal(saveJson.sliderApiUrl, 'https://core-api.example.com/custom_slider.php');
+
+    const [catRes, homeRes] = await Promise.all([
+      realFetch(`${baseUrl}/api/catalogue?type=film&page=1`),
+      realFetch(`${baseUrl}/api/home`),
+    ]);
+    assert.equal(catRes.status, 200);
+    const catJson = (await catRes.json()) as { items: Array<{ id: string; titre: string }> };
+    assert.equal(catJson.items[0]?.id, '77701');
+    assert.equal(catJson.items[0]?.titre, 'Film Custom Catalogue');
+
+    assert.equal(homeRes.status, 200);
+    const homeJson = (await homeRes.json()) as { slider: Array<{ id: string; titre: string }> };
+    assert.equal(homeJson.slider[0]?.id, '88801');
+    assert.equal(homeJson.slider[0]?.titre, 'Hero Custom Slider Film');
+  } finally {
+    globalThis.fetch = realFetch;
+    await realFetch(`${baseUrl}/api/admin/settings/core-apis`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        catalogueApiUrl: '/api/korotoko.php',
+        sliderApiUrl: '/api/api_slider.php',
+      }),
+    });
+  }
+});

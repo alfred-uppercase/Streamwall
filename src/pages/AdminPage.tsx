@@ -219,6 +219,9 @@ export function AdminPage() {
   const [faviconUploadDataUrl, setFaviconUploadDataUrl] = useState<string | null>(null);
 
   const [originInput, setOriginInput] = useState('');
+  const [catalogueApiUrlInput, setCatalogueApiUrlInput] = useState('/api/korotoko.php');
+  const [sliderApiUrlInput, setSliderApiUrlInput] = useState('/api/api_slider.php');
+  const coreApisInitRef = useRef(false);
   const [embedProviderInput, setEmbedProviderInput] = useState('');
   const [tmdbKeyInput, setTmdbKeyInput] = useState('');
   const [filmDlUrlInput, setFilmDlUrlInput] = useState('https://streamwall.behoririka.mg/api/api_f.php');
@@ -250,6 +253,13 @@ export function AdminPage() {
       setOriginInput(settingsQuery.data.origin);
     }
   }, [settingsQuery.data?.origin, originInput]);
+
+  useEffect(() => {
+    if (!settingsQuery.data || coreApisInitRef.current) return;
+    coreApisInitRef.current = true;
+    setCatalogueApiUrlInput(settingsQuery.data.catalogueApiUrl || '/api/korotoko.php');
+    setSliderApiUrlInput(settingsQuery.data.sliderApiUrl || '/api/api_slider.php');
+  }, [settingsQuery.data]);
 
   useEffect(() => {
     if (settingsQuery.data?.embedProvider && !embedProviderInput) {
@@ -301,6 +311,20 @@ export function AdminPage() {
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Domaine invalide'),
   });
 
+  const saveCoreApisMutation = useMutation({
+    mutationFn: (payload: { catalogueApiUrl: string; sliderApiUrl: string }) =>
+      api.adminSaveCoreApis(payload),
+    onSuccess: (res) => {
+      setCatalogueApiUrlInput(res.catalogueApiUrl);
+      setSliderApiUrlInput(res.sliderApiUrl);
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['home'] });
+      void queryClient.invalidateQueries({ queryKey: ['catalogue'] });
+      toast.success('APIs Catalogue & Hero Slider enregistrées');
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'URL API invalide'),
+  });
+
   const saveEmbedProviderMutation = useMutation({
     mutationFn: (embedProvider: string) => api.adminSaveEmbedProvider(embedProvider),
     onSuccess: (res) => {
@@ -350,7 +374,15 @@ export function AdminPage() {
   });
 
   const healthMutation = useMutation({
-    mutationFn: (origin?: string) => api.adminHealthCheck(origin),
+    mutationFn: (vars?: {
+      origin?: string;
+      catalogueApiUrl?: string;
+      sliderApiUrl?: string;
+    }) =>
+      api.adminHealthCheck(vars?.origin, {
+        catalogueApiUrl: vars?.catalogueApiUrl,
+        sliderApiUrl: vars?.sliderApiUrl,
+      }),
     onSuccess: (report) => setHealthReport(report),
     onError: () => toast.error('Échec du diagnostic distant'),
   });
@@ -823,12 +855,156 @@ export function AdminPage() {
               <button
                 type="button"
                 disabled={healthMutation.isPending}
-                onClick={() => healthMutation.mutate(originInput.trim())}
+                onClick={() =>
+                  healthMutation.mutate({
+                    origin: originInput.trim(),
+                    catalogueApiUrl: catalogueApiUrlInput.trim(),
+                    sliderApiUrl: sliderApiUrlInput.trim(),
+                  })
+                }
                 className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`size-4 ${healthMutation.isPending ? 'animate-spin' : ''}`} />
                 <span>Tester la connectivité</span>
               </button>
+            </form>
+          </section>
+
+          <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
+                  API Catalogue (Tous mes films) & API Hero Slider
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Configurez les endpoints qui alimentent la page{' '}
+                  <code className="font-mono text-primary">/catalogue</code> (« Tous mes films », séries & animés, section « Derniers ajouts ») et le carrousel{' '}
+                  <strong className="font-medium text-foreground">Hero Slider</strong> en haut de l’accueil. Indiquez un chemin relatif au domaine source (ex.{' '}
+                  <code className="font-mono text-primary">/api/korotoko.php</code>) ou une URL complète HTTPS.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab('homeSections')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap"
+                >
+                  <LayoutGrid className="size-3.5 text-primary" />
+                  <span>Sections Accueil</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('modules')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap"
+                >
+                  <Plug className="size-3.5 text-primary" />
+                  <span>APIs & Lecteurs (Pinoy / Custom)</span>
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveCoreApisMutation.mutate({
+                  catalogueApiUrl: catalogueApiUrlInput.trim() || '/api/korotoko.php',
+                  sliderApiUrl: sliderApiUrlInput.trim() || '/api/api_slider.php',
+                });
+              }}
+              className="space-y-4"
+            >
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-medium text-foreground">
+                      API Catalogue — Tous mes films, séries & animés
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogueApiUrlInput('/api/korotoko.php')}
+                      className="text-[11px] font-medium text-muted-foreground hover:text-primary"
+                    >
+                      Défaut (/api/korotoko.php)
+                    </button>
+                  </div>
+                  <input
+                    required
+                    value={catalogueApiUrlInput}
+                    onChange={(e) => setCatalogueApiUrlInput(e.target.value)}
+                    placeholder="/api/korotoko.php ou https://..."
+                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                  />
+                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                    Endpoint actif :{' '}
+                    {/^https?:\/\//i.test(catalogueApiUrlInput.trim())
+                      ? catalogueApiUrlInput.trim()
+                      : `${(originInput || 'https://streamwall.behoririka.mg').replace(/\/+$/, '')}${
+                          catalogueApiUrlInput.trim().startsWith('/')
+                            ? catalogueApiUrlInput.trim()
+                            : `/${catalogueApiUrlInput.trim() || 'api/korotoko.php'}`
+                        }`}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-medium text-foreground">
+                      API Hero Slider (Carrousel À la une)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setSliderApiUrlInput('/api/api_slider.php')}
+                      className="text-[11px] font-medium text-muted-foreground hover:text-primary"
+                    >
+                      Défaut (/api/api_slider.php)
+                    </button>
+                  </div>
+                  <input
+                    required
+                    value={sliderApiUrlInput}
+                    onChange={(e) => setSliderApiUrlInput(e.target.value)}
+                    placeholder="/api/api_slider.php ou https://..."
+                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                  />
+                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                    Endpoint actif :{' '}
+                    {/^https?:\/\//i.test(sliderApiUrlInput.trim())
+                      ? sliderApiUrlInput.trim()
+                      : `${(originInput || 'https://streamwall.behoririka.mg').replace(/\/+$/, '')}${
+                          sliderApiUrlInput.trim().startsWith('/')
+                            ? sliderApiUrlInput.trim()
+                            : `/${sliderApiUrlInput.trim() || 'api/api_slider.php'}`
+                        }`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={healthMutation.isPending}
+                  onClick={() =>
+                    healthMutation.mutate({
+                      origin: originInput.trim(),
+                      catalogueApiUrl: catalogueApiUrlInput.trim(),
+                      sliderApiUrl: sliderApiUrlInput.trim(),
+                    })
+                  }
+                  className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent whitespace-nowrap shrink-0"
+                >
+                  <Activity className="size-4 text-primary" />
+                  <span>{healthMutation.isPending ? 'Test…' : 'Tester les endpoints'}</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={saveCoreApisMutation.isPending}
+                  className="rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {saveCoreApisMutation.isPending
+                    ? 'Enregistrement…'
+                    : 'Enregistrer Catalogue & Hero Slider'}
+                </button>
+              </div>
             </form>
           </section>
 

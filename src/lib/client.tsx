@@ -542,6 +542,8 @@ export const api = {
   adminSettings: () =>
     apiRequest<{
       origin: string;
+      catalogueApiUrl?: string;
+      sliderApiUrl?: string;
       embedProvider: string;
       players: PlayerTemplates;
       tmdbApiKey: string;
@@ -653,6 +655,11 @@ export const api = {
     apiRequest<{ origin: string }>('/api/admin/settings/origin', {
       method: 'PUT',
       body: JSON.stringify({ origin }),
+    }),
+  adminSaveCoreApis: (payload: { catalogueApiUrl: string; sliderApiUrl: string }) =>
+    apiRequest<{ catalogueApiUrl: string; sliderApiUrl: string }>('/api/admin/settings/core-apis', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     }),
   adminHomeSections: () =>
     apiRequest<{
@@ -829,10 +836,17 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(players),
     }),
-  adminHealthCheck: (origin?: string) =>
+  adminHealthCheck: (
+    origin?: string,
+    overrides?: { catalogueApiUrl?: string; sliderApiUrl?: string }
+  ) =>
     apiRequest<ApiHealthReport>('/api/admin/health-check', {
       method: 'POST',
-      body: JSON.stringify({ origin }),
+      body: JSON.stringify({
+        origin,
+        ...(overrides?.catalogueApiUrl ? { catalogueApiUrl: overrides.catalogueApiUrl } : {}),
+        ...(overrides?.sliderApiUrl ? { sliderApiUrl: overrides.sliderApiUrl } : {}),
+      }),
     }),
   adminAnalytics: (params: { period: AnalyticsPeriodKey; start?: string; end?: string }) => {
     const p = new URLSearchParams({ period: params.period });

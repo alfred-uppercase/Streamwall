@@ -64,6 +64,7 @@ import {
   isSupabaseEnabled,
   sbGetAdminOverview,
   sbGetApiOrigin,
+  sbGetCatalogueApiUrl,
   sbGetComments,
   sbGetEmbedProvider,
   sbGetFilmDownloadApiUrl,
@@ -76,6 +77,7 @@ import {
   sbGetPlayerTemplates,
   sbGetRankings,
   sbGetSiteConfig,
+  sbGetSliderApiUrl,
   sbGetTmdbApiKey,
   sbResolveUser,
 } from './src/server/supabaseAdapter.ts';
@@ -298,6 +300,7 @@ import {
   restoreBuiltinLastSeriesSection,
   sanitizeHomeSectionApiConfig,
   upsertHomeSection,
+  validateHomeSectionEndpointUrl,
 } from './src/server/homeSectionsStore.ts';
 import {
   clearHomeSectionApiCache,
@@ -334,6 +337,8 @@ const DEFAULT_ORIGIN = (process.env.STREAMWALL_API_ORIGIN || 'https://streamwall
   /\/+$/,
   ''
 );
+const DEFAULT_CATALOGUE_API_URL = '/api/korotoko.php';
+const DEFAULT_SLIDER_API_URL = '/api/api_slider.php';
 const DEFAULT_TMDB_API_KEY = (
   process.env.TMDB_API_KEY || 'cba03e8974108acd7a3b1442dccc6712'
 ).trim();
@@ -401,6 +406,8 @@ interface StoredRating {
 interface DatabaseShape {
   settings: {
     api_origin: string;
+    catalogue_api_url?: string;
+    slider_api_url?: string;
     embed_provider?: string;
     tmdb_api_key?: string;
     pinoy_api_url?: string;
@@ -808,6 +815,8 @@ function createSeedDb(): DatabaseShape {
   return {
     settings: {
       api_origin: DEFAULT_ORIGIN,
+      catalogue_api_url: DEFAULT_CATALOGUE_API_URL,
+      slider_api_url: DEFAULT_SLIDER_API_URL,
       embed_provider: DEFAULT_ORIGIN,
       tmdb_api_key: DEFAULT_TMDB_API_KEY,
       pinoy_api_url: DEFAULT_PINOY_API_URL,
@@ -1053,6 +1062,48 @@ async function getOrigin(): Promise<string> {
     return sbGetApiOrigin(localOrigin);
   }
   return localOrigin;
+}
+
+async function getCatalogueApiUrl(): Promise<string> {
+  const localUrl = (db.settings.catalogue_api_url || DEFAULT_CATALOGUE_API_URL).trim() || DEFAULT_CATALOGUE_API_URL;
+  if (isSupabaseEnabled()) {
+    return sbGetCatalogueApiUrl(localUrl);
+  }
+  return localUrl;
+}
+
+async function getSliderApiUrl(): Promise<string> {
+  const localUrl = (db.settings.slider_api_url || DEFAULT_SLIDER_API_URL).trim() || DEFAULT_SLIDER_API_URL;
+  if (isSupabaseEnabled()) {
+    return sbGetSliderApiUrl(localUrl);
+  }
+  return localUrl;
+}
+
+function resolveCoreEndpointUrl(endpoint: string, origin: string, fallbackPath: string): string {
+  const clean = endpoint.trim() || fallbackPath;
+  if (/^https?:\/\//i.test(clean)) return clean;
+  const rel = clean.startsWith('/') ? clean : `/${clean}`;
+  return `${origin.replace(/\/+$/, '')}${rel}`;
+}
+
+function buildCoreEndpointWithParams(
+  baseEndpoint: string,
+  origin: string,
+  fallbackPath: string,
+  params: URLSearchParams
+): string {
+  const resolved = resolveCoreEndpointUrl(baseEndpoint, origin, fallbackPath);
+  try {
+    const parsed = new URL(resolved);
+    for (const [k, v] of params.entries()) {
+      parsed.searchParams.set(k, v);
+    }
+    return parsed.toString();
+  } catch {
+    const sep = resolved.includes('?') ? '&' : '?';
+    return `${resolved}${sep}${params.toString()}`;
+  }
 }
 
 async function getEmbedProvider(): Promise<string> {
@@ -1505,7 +1556,14 @@ async function fetchKorotokoPageRaw(
     page: String(page),
   });
   if (categorie) p.set('categorie', categorie);
-  const res = await fetch(`${origin}/api/korotoko.php?${p.toString()}`, {
+  const catalogueEndpoint = await getCatalogueApiUrl();
+  const targetUrl = buildCoreEndpointWithParams(
+    catalogueEndpoint,
+    origin,
+    DEFAULT_CATALOGUE_API_URL,
+    p
+  );
+  const res = await fetch(targetUrl, {
     signal: AbortSignal.timeout(9_000),
     headers: { 'user-agent': 'Mozilla/5.0 (Tapenaka StreamWall)' },
   });
@@ -1574,8 +1632,9 @@ async function findCatalogEntryById(
 }
 
 async function fetchUpstreamSlider(): Promise<{ items: Slide[]; live: boolean }> {
-  const origin = await getOrigin();
-  const cacheKey = `slider:${origin}`;
+  const [origin, sliderEndpoint] = await Promise.all([getOrigin(), getSliderApiUrl()]);
+  const targetUrl = resolveCoreEndpointUrl(sliderEndpoint, origin, DEFAULT_SLIDER_API_URL);
+  const cacheKey = `slider:${targetUrl}`;
   const cached = getCached<{ items: Slide[]; live: boolean }>(cacheKey);
   if (cached) return cached;
 
@@ -1584,7 +1643,7 @@ async function fetchUpstreamSlider(): Promise<{ items: Slide[]; live: boolean }>
     if (recheck) return recheck;
 
     try {
-      const res = await fetch(`${origin}/api/api_slider.php`, {
+      const res = await fetch(targetUrl, {
         signal: AbortSignal.timeout(9_000),
         headers: { 'user-agent': 'Mozilla/5.0 (Tapenaka StreamWall)' },
       });
@@ -1652,9 +1711,15 @@ function buildKorotokoParams(f: CatalogueFilters): URLSearchParams {
 }
 
 async function fetchUpstreamCatalogue(filters: CatalogueFilters): Promise<CataloguePage> {
-  const origin = await getOrigin();
+  const [origin, catalogueEndpoint] = await Promise.all([getOrigin(), getCatalogueApiUrl()]);
   const params = buildKorotokoParams(filters);
-  const cacheKey = `cat:${origin}:${params.toString()}:${filters.lang}:${filters.sort}`;
+  const targetUrl = buildCoreEndpointWithParams(
+    catalogueEndpoint,
+    origin,
+    DEFAULT_CATALOGUE_API_URL,
+    params
+  );
+  const cacheKey = `cat:${targetUrl}:${filters.lang}:${filters.sort}`;
   const cached = getCached<CataloguePage>(cacheKey);
   if (cached) return cached;
 
@@ -1663,7 +1728,7 @@ async function fetchUpstreamCatalogue(filters: CatalogueFilters): Promise<Catalo
     if (recheck) return recheck;
 
     try {
-      const res = await fetch(`${origin}/api/korotoko.php?${params.toString()}`, {
+      const res = await fetch(targetUrl, {
         signal: AbortSignal.timeout(10_000),
         headers: { 'user-agent': 'Mozilla/5.0 (Tapenaka StreamWall)' },
       });
@@ -6577,6 +6642,8 @@ export async function createApiApp(): Promise<express.Express> {
     if (!auth) return;
     res.json({
       origin: await getOrigin(),
+      catalogueApiUrl: await getCatalogueApiUrl(),
+      sliderApiUrl: await getSliderApiUrl(),
       embedProvider: await getEmbedProvider(),
       players: await getPlayerTemplates(),
       tmdbApiKey: await getTmdbApiKey(),
@@ -7049,6 +7116,60 @@ export async function createApiApp(): Promise<express.Express> {
     res.json({ origin: clean });
   });
 
+  app.put('/api/admin/settings/core-apis', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+
+    const rawCat =
+      req.body?.catalogueApiUrl !== undefined
+        ? String(req.body.catalogueApiUrl).trim()
+        : await getCatalogueApiUrl();
+    const rawSlider =
+      req.body?.sliderApiUrl !== undefined
+        ? String(req.body.sliderApiUrl).trim()
+        : await getSliderApiUrl();
+
+    const nextCatInput = rawCat || DEFAULT_CATALOGUE_API_URL;
+    const nextSliderInput = rawSlider || DEFAULT_SLIDER_API_URL;
+
+    const catCheck = validateHomeSectionEndpointUrl(nextCatInput, true);
+    if (!catCheck.ok) {
+      res.status(400).json({ error: `API Catalogue : ${catCheck.error}` });
+      return;
+    }
+
+    const sliderCheck = validateHomeSectionEndpointUrl(nextSliderInput, true);
+    if (!sliderCheck.ok) {
+      res.status(400).json({ error: `API Hero Slider : ${sliderCheck.error}` });
+      return;
+    }
+
+    db.settings.catalogue_api_url = catCheck.url;
+    db.settings.slider_api_url = sliderCheck.url;
+    saveDb(db);
+
+    if (isSupabaseEnabled() && auth.sbClient) {
+      try {
+        const writer = createAdminClient() ?? auth.sbClient;
+        const now = new Date().toISOString();
+        await writer.from('app_settings').upsert([
+          { key: 'catalogue_api_url', value: catCheck.url, updated_at: now },
+          { key: 'slider_api_url', value: sliderCheck.url, updated_at: now },
+        ]);
+      } catch {
+        // Non-fatal: SQLite persistence remains authoritative
+      }
+    }
+
+    invalidateSbSettingsCache();
+    upstreamCache.clear();
+    clearHomeSectionApiCache();
+    res.json({
+      catalogueApiUrl: catCheck.url,
+      sliderApiUrl: sliderCheck.url,
+    });
+  });
+
   app.put('/api/admin/settings/pinoy', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
@@ -7252,26 +7373,62 @@ export async function createApiApp(): Promise<express.Express> {
   app.post('/api/admin/health-check', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
-    const currentOrigin = await getOrigin();
-    const currentEmbed = await getEmbedProvider();
-    const currentPinoyUrl = await getPinoyApiUrl();
+    const [currentOrigin, currentEmbed, currentPinoyUrl, savedCatalogueUrl, savedSliderUrl] =
+      await Promise.all([
+        getOrigin(),
+        getEmbedProvider(),
+        getPinoyApiUrl(),
+        getCatalogueApiUrl(),
+        getSliderApiUrl(),
+      ]);
     const candidateOrigin = String(req.body?.origin ?? currentOrigin)
       .trim()
       .replace(/\/+$/, '');
 
-    const targets: { name: string; base: string; path: string }[] = [
-      { name: 'Carrousel À la une', base: candidateOrigin, path: '/api/api_slider.php' },
-      { name: 'Catalogue & Filtres', base: candidateOrigin, path: '/api/korotoko.php?limit=2&page=1&tri=recent' },
-      { name: 'Accueil historique', base: candidateOrigin, path: '/api_home.php?type=all&q=' },
-      { name: 'Fiche détail', base: candidateOrigin, path: '/details_api.php?id=24044&type=film' },
-      { name: 'Embed Film', base: currentEmbed, path: '/film/54552' },
-      { name: 'Embed Série', base: currentEmbed, path: '/tvs/658/1/1' },
+    const rawCatOverride =
+      typeof req.body?.catalogueApiUrl === 'string' && req.body.catalogueApiUrl.trim()
+        ? req.body.catalogueApiUrl.trim()
+        : savedCatalogueUrl;
+    const rawSliderOverride =
+      typeof req.body?.sliderApiUrl === 'string' && req.body.sliderApiUrl.trim()
+        ? req.body.sliderApiUrl.trim()
+        : savedSliderUrl;
+
+    const catCheck = validateHomeSectionEndpointUrl(rawCatOverride, true);
+    if (!catCheck.ok) {
+      res.status(400).json({ error: `API Catalogue : ${catCheck.error}` });
+      return;
+    }
+    const sliderCheck = validateHomeSectionEndpointUrl(rawSliderOverride, true);
+    if (!sliderCheck.ok) {
+      res.status(400).json({ error: `API Hero Slider : ${sliderCheck.error}` });
+      return;
+    }
+
+    const sliderResolved = resolveCoreEndpointUrl(
+      sliderCheck.url,
+      candidateOrigin,
+      DEFAULT_SLIDER_API_URL
+    );
+    const catalogueResolved = buildCoreEndpointWithParams(
+      catCheck.url,
+      candidateOrigin,
+      DEFAULT_CATALOGUE_API_URL,
+      new URLSearchParams({ limit: '2', page: '1', tri: 'recent' })
+    );
+
+    const targets: { name: string; url: string }[] = [
+      { name: 'Hero Slider (À la une)', url: sliderResolved },
+      { name: 'Catalogue & Tous les films', url: catalogueResolved },
+      { name: 'Accueil historique', url: `${candidateOrigin}/api_home.php?type=all&q=` },
+      { name: 'Fiche détail', url: `${candidateOrigin}/details_api.php?id=24044&type=film` },
+      { name: 'Embed Film', url: `${currentEmbed}/film/54552` },
+      { name: 'Embed Série', url: `${currentEmbed}/tvs/658/1/1` },
       ...(currentPinoyUrl
         ? [
             {
               name: 'API Films Pinoy',
-              base: currentPinoyUrl.split('?')[0],
-              path: '?action=facets',
+              url: `${currentPinoyUrl.split('?')[0]}?action=facets`,
             },
           ]
         : []),
@@ -7281,14 +7438,14 @@ export async function createApiApp(): Promise<express.Express> {
       targets.map(async (t) => {
         const started = Date.now();
         try {
-          const r = await fetch(`${t.base}${t.path}`, {
+          const r = await fetch(t.url, {
             signal: AbortSignal.timeout(7_000),
             headers: { 'user-agent': 'Mozilla/5.0 (Tapenaka Diagnostic)' },
           });
           const latencyMs = Date.now() - started;
           return {
             name: t.name,
-            endpoint: `${t.base}${t.path}`,
+            endpoint: t.url,
             ok: r.ok,
             status: r.status,
             latencyMs,
@@ -7297,7 +7454,7 @@ export async function createApiApp(): Promise<express.Express> {
         } catch (err) {
           return {
             name: t.name,
-            endpoint: `${t.base}${t.path}`,
+            endpoint: t.url,
             ok: false,
             status: null,
             latencyMs: Date.now() - started,
