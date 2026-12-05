@@ -1346,11 +1346,28 @@ test('enrichDetailWithTmdb keeps anime seasons and episodes directly from upstre
           overview: 'Naruto overview TMDB',
           vote_average: 8.4,
           vote_count: 5000,
+          production_countries: [{ iso_3166_1: 'JP', name: 'Japan' }],
           videos: { results: [{ key: 'QczGoCmX-pI', site: 'YouTube', type: 'Trailer', official: true }] },
           seasons: [
             { season_number: 1, name: 'Saison 1 TMDB', episode_count: 57, air_date: '2002-10-03', poster_path: null },
             { season_number: 2, name: 'Saison 2 TMDB', episode_count: 50, air_date: '2003-10-08', poster_path: null },
           ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('api.themoviedb.org/3/movie/550')) {
+      return new Response(
+        JSON.stringify({
+          id: 550,
+          overview: 'Fight Club overview',
+          vote_average: 8.4,
+          vote_count: 28000,
+          production_countries: [
+            { iso_3166_1: 'US', name: 'United States of America' },
+            { iso_3166_1: 'DE', name: 'Germany' },
+          ],
+          videos: { results: [] },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
@@ -1405,6 +1422,29 @@ test('enrichDetailWithTmdb keeps anime seasons and episodes directly from upstre
     assert.equal(animeResult.episodes[0]?.titre, 'Naruto Épisode 1');
     assert.equal(animeResult.episodes[119]?.episode, 120);
     assert.equal(animeResult.tmdbRating?.average, 8.4);
+    assert.equal(animeResult.item.pays, 'Japon');
+
+    const filmResult = await enrichDetailWithTmdb({
+      type: 'film',
+      item: {
+        id: '550',
+        titre: 'Fight Club',
+        poster: null,
+        backdrop: null,
+        qualite: 'HD',
+        langue: 'VF+VOSTFR',
+        type: 'film',
+        saison: null,
+        genre: 'Drame',
+        annee: 1999,
+        tmdbId: '550',
+        descr: null,
+        trailer: null,
+      },
+      upstreamEpisodes: [],
+      apiKey: 'fake-tmdb-key-for-test',
+    });
+    assert.equal(filmResult.item.pays, 'États-Unis, Allemagne');
 
     // Regular series still uses TMDB seasons enrichment
     const serieResult = await enrichDetailWithTmdb({

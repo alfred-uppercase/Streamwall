@@ -2156,6 +2156,10 @@ async function fetchUpstreamDetail(
             ? Number(raw.annee)
             : indexedFallback?.annee ?? null,
         saison: (raw?.saison as string | number | null) ?? null,
+        pays:
+          matchedByExactId && typeof raw?.pays === 'string' && raw.pays.trim()
+            ? raw.pays.trim()
+            : null,
       };
 
       const allowExtrasFromJson = Boolean(
@@ -4054,7 +4058,7 @@ export async function createApiApp(): Promise<express.Express> {
       getOrigin(),
       getDetailApiUrl(),
     ]);
-    const detailCacheKey = `enriched-detail:v3:${detailOrigin}:${detailEndpoint}:${type}:${id}:${tmdbApiKey.slice(0, 6)}`;
+    const detailCacheKey = `enriched-detail:v4:${detailOrigin}:${detailEndpoint}:${type}:${id}:${tmdbApiKey.slice(0, 6)}`;
 
     type CachedDetailPayload = Omit<DetailResponse, 'rating'>;
     let baseDetail = getCached<CachedDetailPayload>(detailCacheKey);

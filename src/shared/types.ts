@@ -33,6 +33,7 @@ export interface DetailItem {
   genre: string | null;
   annee: number | null;
   saison?: string | number | null;
+  pays?: string | null;
 }
 
 export interface CastMember {

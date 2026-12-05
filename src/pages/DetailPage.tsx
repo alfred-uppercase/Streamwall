@@ -632,6 +632,7 @@ export function DetailPage() {
         : null,
     item.qualite || null,
     item.langue || null,
+    item.pays || null,
   ].filter(Boolean);
 
   const tmdbRating = detailData.tmdbRating;

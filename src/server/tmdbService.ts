@@ -62,6 +62,11 @@ interface TmdbShowResponse {
   overview?: string;
   vote_average?: number;
   vote_count?: number;
+  production_countries?: Array<{
+    iso_3166_1?: string;
+    name?: string;
+  }>;
+  origin_country?: string[];
   videos?: {
     results?: TmdbVideoEntry[];
   };
@@ -72,6 +77,51 @@ interface TmdbShowResponse {
     air_date: string | null;
     poster_path: string | null;
   }>;
+}
+
+const frenchRegionNames =
+  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+    ? new Intl.DisplayNames(['fr'], { type: 'region' })
+    : null;
+
+function formatTmdbCountryName(isoCode?: string, fallbackName?: string): string | null {
+  const code = typeof isoCode === 'string' ? isoCode.trim().toUpperCase() : '';
+  if (code && /^[A-Z]{2}$/.test(code) && frenchRegionNames) {
+    try {
+      const translated = frenchRegionNames.of(code);
+      if (translated && translated.toUpperCase() !== code) {
+        return translated;
+      }
+    } catch {
+      // Fallback to English TMDB country name below
+    }
+  }
+  const cleanName = typeof fallbackName === 'string' ? fallbackName.trim() : '';
+  return cleanName || (code || null);
+}
+
+function extractTmdbCountries(showData: TmdbShowResponse): string | null {
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  const addLabel = (raw: string | null) => {
+    if (!raw) return;
+    const key = raw.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    labels.push(raw);
+  };
+
+  for (const c of showData.production_countries ?? []) {
+    addLabel(formatTmdbCountryName(c.iso_3166_1, c.name));
+  }
+
+  if (labels.length === 0) {
+    for (const code of showData.origin_country ?? []) {
+      addLabel(formatTmdbCountryName(code));
+    }
+  }
+
+  return labels.length > 0 ? labels.slice(0, 3).join(', ') : null;
 }
 
 function pickBestTmdbYouTubeKey(videos: TmdbVideoEntry[] | undefined): string | null {
@@ -214,11 +264,14 @@ export async function enrichDetailWithTmdb(params: {
         }
       : null;
 
+  const resolvedPays = item.pays?.trim() || extractTmdbCountries(showData);
+
   const enrichedItem: DetailItem = {
     ...item,
     tmdbId,
     trailer: resolvedTrailer,
     descr: item.descr || showData.overview?.trim() || null,
+    pays: resolvedPays,
   };
 
   // Keep anime seasons & episodes strictly as returned by the upstream API (no TMDB season/episode mapping)
