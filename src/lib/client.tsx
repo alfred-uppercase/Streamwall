@@ -59,6 +59,8 @@ import type {
   SiteConfig,
   SiteNavigationConfig,
   SubscriptionPlan,
+  SupabaseAdminConfig,
+  SupabaseTestReport,
   TmdbSearchSuggestion,
   UserProfile,
   UserSubscription,
@@ -555,6 +557,7 @@ export const api = {
       filmDownload?: FilmDownloadAdminConfig;
       smtp: AdminSmtpStatus;
       site: SiteConfig;
+      supabase?: SupabaseAdminConfig;
       supabaseServiceRoleConfigured?: boolean;
       persistence?: {
         engine: 'sqlite';
@@ -563,6 +566,47 @@ export const api = {
         modules: { key: string; updatedAt: string }[];
       };
     }>('/api/admin/settings'),
+  adminSaveSupabase: (payload: {
+    enabled?: boolean;
+    url?: string;
+    clearUrl?: boolean;
+    anonKey?: string;
+    clearAnonKey?: boolean;
+    serviceRoleKey?: string;
+    clearServiceRoleKey?: boolean;
+    syncSettings?: boolean;
+  }) =>
+    apiRequest<{
+      supabase: SupabaseAdminConfig;
+      supabaseServiceRoleConfigured: boolean;
+      persistence: {
+        engine: 'sqlite';
+        file: string;
+        supabaseMirror: boolean;
+        modules: { key: string; updatedAt: string }[];
+      };
+      backend: 'supabase' | 'local';
+      synced?: boolean;
+    }>('/api/admin/settings/supabase', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  adminTestSupabase: (payload?: {
+    url?: string;
+    anonKey?: string;
+    serviceRoleKey?: string;
+  }) =>
+    apiRequest<{
+      report: SupabaseTestReport;
+      supabase: SupabaseAdminConfig;
+    }>('/api/admin/settings/supabase/test', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  adminResetSupabaseCircuit: () =>
+    apiRequest<{ supabase: SupabaseAdminConfig }>('/api/admin/settings/supabase/reset-circuit', {
+      method: 'POST',
+    }),
   adminSaveSiteConfig: (payload: {
     siteName: string;
     faviconUrl?: string;

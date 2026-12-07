@@ -54,33 +54,26 @@ import {
   buildFallbackDetail,
 } from './src/server/fallbackData.ts';
 import {
+  configureRuntimeSupabase,
   createAdminClient,
   createAnonClient,
+  getRuntimeSupabaseSummary,
+  hydrateCoreSettingsFromSupabase,
   invalidateSbAdminOverviewCache,
   invalidateSbCommentsCache,
   invalidateSbMemberCache,
   invalidateSbSettingsCache,
   invalidateSbUserCache,
   isSupabaseEnabled,
+  isSupabaseHealthyNow,
+  resetSupabaseCircuit,
   sbGetAdminOverview,
-  sbGetApiOrigin,
-  sbGetCatalogueApiUrl,
   sbGetComments,
-  sbGetDetailApiUrl,
-  sbGetEmbedProvider,
-  sbGetFilmDownloadApiUrl,
-  sbGetFilmDownloadMessage,
   sbGetMemberData,
-  sbGetPinoyApiUrl,
-  sbGetPinoyDownloadMessage,
-  sbGetPinoyMediaBaseUrl,
-  sbGetPinoyPlayerTemplate,
-  sbGetPlayerTemplates,
   sbGetRankings,
-  sbGetSiteConfig,
-  sbGetSliderApiUrl,
-  sbGetTmdbApiKey,
   sbResolveUser,
+  syncCoreSettingsToSupabase,
+  testSupabaseConnection,
 } from './src/server/supabaseAdapter.ts';
 import {
   DEFAULT_PINOY_DOWNLOAD_MESSAGE as PINOY_DOWNLOAD_MESSAGE_DEFAULT,
@@ -177,6 +170,7 @@ import {
   listAllOrders,
   listPlans,
   listPromoCodes,
+  listUserDirectoryIds,
   listUserOrders,
   normalizePromoCode,
   pruneUserDirectory,
@@ -423,6 +417,12 @@ interface DatabaseShape {
     site_name?: string;
     favicon_url?: string;
     players: PlayerTemplates;
+    supabase?: {
+      enabled?: boolean;
+      url?: string;
+      anonKey?: string;
+      serviceRoleKey?: string;
+    };
   };
   users: StoredUser[];
   sessions: StoredSession[];
@@ -1041,6 +1041,106 @@ function saveDb(state: DatabaseShape): void {
 
 const db: DatabaseShape = loadDb();
 
+function applyRuntimeSupabaseConfigFromDb(): void {
+  const sbCfg = db.settings.supabase;
+  configureRuntimeSupabase({
+    enabled: sbCfg?.enabled,
+    url: sbCfg?.url,
+    anonKey: sbCfg?.anonKey,
+    serviceRoleKey: sbCfg?.serviceRoleKey,
+  });
+}
+applyRuntimeSupabaseConfigFromDb();
+
+function validateSupabaseUrl(
+  rawUrl: unknown
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
+  if (!trimmed) {
+    return { ok: true, url: '' };
+  }
+  const ssrfCheck = validatePinoyApiUrl(trimmed);
+  if (!ssrfCheck.ok) {
+    return ssrfCheck;
+  }
+  try {
+    const parsed = new URL(ssrfCheck.url);
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, error: 'L’URL Supabase doit impérativement utiliser HTTPS (ex. https://xyz.supabase.co).' };
+    }
+    return { ok: true, url: parsed.origin };
+  } catch {
+    return { ok: false, error: 'URL Supabase invalide (ex. https://xyz.supabase.co).' };
+  }
+}
+
+function scheduleSupabaseSettingSync(pairs: Record<string, string>): void {
+  if (!isSupabaseEnabled() || !isSupabaseHealthyNow()) return;
+  void syncCoreSettingsToSupabase(pairs).catch(() => {
+    // Non-fatal: SQLite WAL remains strictly authoritative
+  });
+}
+
+let coreSettingsHydratedFromSb = false;
+async function hydrateCoreSettingsFromSupabaseIfUnset(): Promise<void> {
+  if (coreSettingsHydratedFromSb) return;
+  coreSettingsHydratedFromSb = true;
+  if (!isSupabaseEnabled() || !isSupabaseHealthyNow()) return;
+  const remote = await hydrateCoreSettingsFromSupabase([
+    'api_origin',
+    'catalogue_api_url',
+    'slider_api_url',
+    'detail_api_url',
+    'embed_provider',
+    'tmdb_api_key',
+    'pinoy_api_url',
+    'pinoy_media_base_url',
+    'pinoy_player_template',
+    'pinoy_download_message',
+    'film_download_api_url',
+    'film_download_message',
+    'site_name',
+    'favicon_url',
+    ...PLAYER_KEYS,
+  ]);
+  if (Object.keys(remote).length === 0) return;
+
+  let dirty = false;
+  const fillIfEmpty = (currentVal: string | undefined, remoteVal: string | undefined, assign: (v: string) => void) => {
+    if ((!currentVal || !currentVal.trim()) && remoteVal && remoteVal.trim()) {
+      assign(remoteVal.trim());
+      dirty = true;
+    }
+  };
+  fillIfEmpty(db.settings.api_origin, remote.api_origin, (v) => {
+    db.settings.api_origin = v.replace(/\/+$/, '');
+  });
+  fillIfEmpty(db.settings.catalogue_api_url, remote.catalogue_api_url, (v) => {
+    db.settings.catalogue_api_url = v;
+  });
+  fillIfEmpty(db.settings.slider_api_url, remote.slider_api_url, (v) => {
+    db.settings.slider_api_url = v;
+  });
+  fillIfEmpty(db.settings.detail_api_url, remote.detail_api_url, (v) => {
+    db.settings.detail_api_url = v;
+  });
+  fillIfEmpty(db.settings.embed_provider, remote.embed_provider, (v) => {
+    db.settings.embed_provider = v.replace(/\/+$/, '');
+  });
+  fillIfEmpty(db.settings.tmdb_api_key, remote.tmdb_api_key, (v) => {
+    db.settings.tmdb_api_key = v;
+  });
+  fillIfEmpty(db.settings.site_name, remote.site_name, (v) => {
+    db.settings.site_name = v;
+  });
+  fillIfEmpty(db.settings.favicon_url, remote.favicon_url, (v) => {
+    db.settings.favicon_url = v;
+  });
+  if (dirty) {
+    saveDb(db);
+  }
+}
+
 const upstreamCache = new TimedLruCache<unknown>(2_000);
 const upstreamCoalescer = new InFlightCoalescer();
 
@@ -1060,36 +1160,21 @@ function coalesceUpstream<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return upstreamCoalescer.run(key, fn);
 }
 
+// API-First configuration readers: strictly read from SQLite WAL in 0ms without blocking on Supabase health
 async function getOrigin(): Promise<string> {
-  const localOrigin = (db.settings.api_origin || DEFAULT_ORIGIN).replace(/\/+$/, '');
-  if (isSupabaseEnabled()) {
-    return sbGetApiOrigin(localOrigin);
-  }
-  return localOrigin;
+  return (db.settings.api_origin || DEFAULT_ORIGIN).replace(/\/+$/, '');
 }
 
 async function getCatalogueApiUrl(): Promise<string> {
-  const localUrl = (db.settings.catalogue_api_url || DEFAULT_CATALOGUE_API_URL).trim() || DEFAULT_CATALOGUE_API_URL;
-  if (isSupabaseEnabled()) {
-    return sbGetCatalogueApiUrl(localUrl);
-  }
-  return localUrl;
+  return (db.settings.catalogue_api_url || DEFAULT_CATALOGUE_API_URL).trim() || DEFAULT_CATALOGUE_API_URL;
 }
 
 async function getSliderApiUrl(): Promise<string> {
-  const localUrl = (db.settings.slider_api_url || DEFAULT_SLIDER_API_URL).trim() || DEFAULT_SLIDER_API_URL;
-  if (isSupabaseEnabled()) {
-    return sbGetSliderApiUrl(localUrl);
-  }
-  return localUrl;
+  return (db.settings.slider_api_url || DEFAULT_SLIDER_API_URL).trim() || DEFAULT_SLIDER_API_URL;
 }
 
 async function getDetailApiUrl(): Promise<string> {
-  const localUrl = (db.settings.detail_api_url || DEFAULT_DETAIL_API_URL).trim() || DEFAULT_DETAIL_API_URL;
-  if (isSupabaseEnabled()) {
-    return sbGetDetailApiUrl(localUrl);
-  }
-  return localUrl;
+  return (db.settings.detail_api_url || DEFAULT_DETAIL_API_URL).trim() || DEFAULT_DETAIL_API_URL;
 }
 
 function validateCoreEndpointUrl(
@@ -1144,15 +1229,11 @@ function buildCoreEndpointWithParams(
 }
 
 async function getEmbedProvider(): Promise<string> {
-  const localProvider = (
+  return (
     db.settings.embed_provider ||
     db.settings.api_origin ||
     DEFAULT_ORIGIN
   ).replace(/\/+$/, '');
-  if (isSupabaseEnabled()) {
-    return sbGetEmbedProvider(localProvider);
-  }
-  return localProvider;
 }
 
 function resolveAppOrigin(req: express.Request): string {
@@ -1190,11 +1271,7 @@ function dedupTop6History(events: WatchEventRecord[]): WatchEventRecord[] {
 }
 
 async function getTmdbApiKey(): Promise<string> {
-  const localKey = (db.settings.tmdb_api_key || DEFAULT_TMDB_API_KEY).trim();
-  if (isSupabaseEnabled()) {
-    return sbGetTmdbApiKey(localKey);
-  }
-  return localKey;
+  return (db.settings.tmdb_api_key || DEFAULT_TMDB_API_KEY).trim();
 }
 
 async function getPinoyApiUrl(): Promise<string> {
@@ -1205,14 +1282,9 @@ async function getPinoyApiUrl(): Promise<string> {
       return pinoyMod.endpoints.apiUrl.trim();
     }
     const localUrl = (db.settings.pinoy_api_url || DEFAULT_PINOY_API_URL).trim();
-    if (localUrl) return localUrl;
-    return '';
+    return localUrl || '';
   }
-  const localUrl = (db.settings.pinoy_api_url || DEFAULT_PINOY_API_URL).trim();
-  if (isSupabaseEnabled()) {
-    return sbGetPinoyApiUrl(localUrl);
-  }
-  return localUrl;
+  return (db.settings.pinoy_api_url || DEFAULT_PINOY_API_URL).trim();
 }
 
 async function getPinoyMediaBaseUrl(): Promise<string> {
@@ -1220,11 +1292,7 @@ async function getPinoyMediaBaseUrl(): Promise<string> {
   if (pinoyMod) {
     return pinoyMod.endpoints.mediaBaseUrl.trim();
   }
-  const localUrl = (db.settings.pinoy_media_base_url ?? DEFAULT_PINOY_MEDIA_BASE_URL).trim();
-  if (isSupabaseEnabled()) {
-    return sbGetPinoyMediaBaseUrl(localUrl);
-  }
-  return localUrl;
+  return (db.settings.pinoy_media_base_url ?? DEFAULT_PINOY_MEDIA_BASE_URL).trim();
 }
 
 async function getPinoyPlayerTemplate(): Promise<string> {
@@ -1232,11 +1300,7 @@ async function getPinoyPlayerTemplate(): Promise<string> {
   if (pinoyMod) {
     return pinoyMod.player.playerUrlTemplate.trim();
   }
-  const localTpl = (db.settings.pinoy_player_template ?? DEFAULT_PINOY_PLAYER_TEMPLATE).trim();
-  if (isSupabaseEnabled()) {
-    return sbGetPinoyPlayerTemplate(localTpl);
-  }
-  return localTpl;
+  return (db.settings.pinoy_player_template ?? DEFAULT_PINOY_PLAYER_TEMPLATE).trim();
 }
 
 async function getPinoyDownloadMessage(): Promise<string> {
@@ -1244,13 +1308,9 @@ async function getPinoyDownloadMessage(): Promise<string> {
   if (pinoyMod) {
     return sanitizePinoyDownloadMessage(pinoyMod.player.downloadRestrictionMessage);
   }
-  const localMsg = sanitizePinoyDownloadMessage(
+  return sanitizePinoyDownloadMessage(
     db.settings.pinoy_download_message ?? DEFAULT_PINOY_DOWNLOAD_MESSAGE
   );
-  if (isSupabaseEnabled()) {
-    return sanitizePinoyDownloadMessage(await sbGetPinoyDownloadMessage(localMsg));
-  }
-  return localMsg;
 }
 
 async function getFilmDownloadApiUrl(): Promise<string> {
@@ -1258,11 +1318,7 @@ async function getFilmDownloadApiUrl(): Promise<string> {
     db.settings.film_download_api_url !== undefined
       ? db.settings.film_download_api_url
       : ENV_FILM_DOWNLOAD_API_URL;
-  const localUrl = String(raw || '').trim();
-  if (isSupabaseEnabled()) {
-    return sbGetFilmDownloadApiUrl(localUrl);
-  }
-  return localUrl;
+  return String(raw || '').trim();
 }
 
 function getFilmDownloadApiKey(): string {
@@ -1275,19 +1331,12 @@ function getFilmDownloadApiKey(): string {
 }
 
 async function getFilmDownloadMessage(): Promise<string> {
-  const localMsg = sanitizeFilmDownloadMessage(
+  return sanitizeFilmDownloadMessage(
     db.settings.film_download_message ?? ENV_FILM_DOWNLOAD_MESSAGE
   );
-  if (isSupabaseEnabled()) {
-    return sanitizeFilmDownloadMessage(await sbGetFilmDownloadMessage(localMsg));
-  }
-  return localMsg;
 }
 
 async function getPlayerTemplates(): Promise<PlayerTemplates> {
-  if (isSupabaseEnabled()) {
-    return sbGetPlayerTemplates();
-  }
   return db.settings.players;
 }
 
@@ -1298,19 +1347,11 @@ const DEFAULT_SITE_CONFIG: SiteConfig = {
 
 async function getSiteConfig(): Promise<SiteConfig> {
   const guestPlayerNotice = getGuestPlayerNotice();
-  const local: SiteConfig = {
+  return {
     siteName: (db.settings.site_name || DEFAULT_SITE_CONFIG.siteName).trim() || DEFAULT_SITE_CONFIG.siteName,
     faviconUrl: (db.settings.favicon_url || DEFAULT_SITE_CONFIG.faviconUrl).trim() || DEFAULT_SITE_CONFIG.faviconUrl,
     guestPlayerNotice,
   };
-  if (isSupabaseEnabled()) {
-    const sbSite = await sbGetSiteConfig(local);
-    return {
-      ...sbSite,
-      guestPlayerNotice,
-    };
-  }
-  return local;
 }
 
 setMailSiteNameResolver(async () => (await getSiteConfig()).siteName);
@@ -1424,10 +1465,28 @@ async function resolveAuth(req: express.Request): Promise<AuthResolution | null>
   const token = extractToken(req);
   if (!token) return null;
 
-  if (isSupabaseEnabled()) {
-    const resolved = token.startsWith('sws_')
-      ? await resolvePersistentSupabaseSession(token)
-      : await sbResolveUser(token);
+  const persistent = token.startsWith('sws_') ? getPersistentSession(token) : null;
+
+  if (persistent?.provider === 'supabase') {
+    if (isSupabaseEnabled()) {
+      const resolved = await resolvePersistentSupabaseSession(token);
+      if (!resolved) return null;
+      if (isUserBanned(resolved.user.id)) return null;
+      const profile = enrichUserProfile(resolved.user);
+      touchAuthPresence(req, profile);
+      return { user: profile, token, sbClient: resolved.client };
+    }
+    // If Admin just switched Supabase off, keep active Supabase session valid via cached snapshot
+    if (persistent.userSnapshot && !isUserBanned(persistent.userSnapshot.id)) {
+      const profile = enrichUserProfile(persistent.userSnapshot);
+      touchAuthPresence(req, profile);
+      return { user: profile, token, sbClient: null };
+    }
+    return null;
+  }
+
+  if (!token.startsWith('sws_') && isSupabaseEnabled()) {
+    const resolved = await sbResolveUser(token);
     if (!resolved) return null;
     if (isUserBanned(resolved.user.id)) return null;
     const profile = enrichUserProfile(resolved.user);
@@ -1436,7 +1495,6 @@ async function resolveAuth(req: express.Request): Promise<AuthResolution | null>
   }
 
   let userId: string | null = null;
-  const persistent = getPersistentSession(token);
   if (persistent && persistent.provider === 'local') {
     userId = persistent.userId;
   } else {
@@ -2275,9 +2333,15 @@ export async function createApiApp(): Promise<express.Express> {
   app.use('/api', antiBotAndRateLimitMiddleware);
 
   app.get('/api/health', (_req, res) => {
+    const sbSummary = getRuntimeSupabaseSummary();
     res.json({
       ok: true,
       db: 'sqlite',
+      apiFirst: true,
+      supabase: {
+        enabled: sbSummary.enabled,
+        status: sbSummary.circuit.status,
+      },
       timestamp: new Date().toISOString(),
     });
   });
@@ -2457,41 +2521,49 @@ export async function createApiApp(): Promise<express.Express> {
     }
 
     if (isSupabaseEnabled()) {
-      const sb = createAnonClient();
-      const { data, error } = await sb.auth.signInWithPassword({ email, password });
-      if (error || !data.session) {
-        handleFailedCredentials(error?.message || 'Identifiants incorrects.');
+      try {
+        const sb = createAnonClient();
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
+        if (error || !data.session) {
+          handleFailedCredentials(error?.message || 'Identifiants incorrects.');
+          return;
+        }
+        const accessToken = data.session.access_token;
+        const resolved = await sbResolveUser(accessToken);
+        if (!resolved) {
+          res.status(401).json({ error: 'Impossible de charger votre profil Supabase.' });
+          return;
+        }
+        const ban = getUserBanInfo(resolved.user.id);
+        if (ban) {
+          res.clearCookie('tapenaka_session', { path: '/' });
+          res.status(403).json({
+            error: ban.reason
+              ? `Votre compte a été suspendu par un administrateur (${ban.reason}).`
+              : 'Votre compte a été suspendu par un administrateur.',
+          });
+          return;
+        }
+        clearLoginFailures(email, clientIp);
+        const enriched = enrichUserProfile(resolved.user);
+        const persistent = createPersistentSession({
+          userId: resolved.user.id,
+          provider: 'supabase',
+          sbAccessToken: accessToken,
+          sbRefreshToken: data.session.refresh_token || null,
+          sbExpiresAtMs: decodeJwtExpiryMs(accessToken) ?? Date.now() + 3_600_000,
+          userSnapshot: enriched,
+        });
+        res.cookie('tapenaka_session', persistent.token, getSessionCookieOptions(req));
+        res.json({ token: persistent.token, user: enriched });
         return;
-      }
-      const accessToken = data.session.access_token;
-      const resolved = await sbResolveUser(accessToken);
-      if (!resolved) {
-        res.status(401).json({ error: 'Impossible de charger votre profil Supabase.' });
-        return;
-      }
-      const ban = getUserBanInfo(resolved.user.id);
-      if (ban) {
-        res.clearCookie('tapenaka_session', { path: '/' });
-        res.status(403).json({
-          error: ban.reason
-            ? `Votre compte a été suspendu par un administrateur (${ban.reason}).`
-            : 'Votre compte a été suspendu par un administrateur.',
+      } catch {
+        res.status(503).json({
+          error:
+            'Le service d’authentification Supabase est momentanément indisponible. Réessayez dans quelques instants ou basculez en mode local dans l’administration.',
         });
         return;
       }
-      clearLoginFailures(email, clientIp);
-      const enriched = enrichUserProfile(resolved.user);
-      const persistent = createPersistentSession({
-        userId: resolved.user.id,
-        provider: 'supabase',
-        sbAccessToken: accessToken,
-        sbRefreshToken: data.session.refresh_token || null,
-        sbExpiresAtMs: decodeJwtExpiryMs(accessToken) ?? Date.now() + 3_600_000,
-        userSnapshot: enriched,
-      });
-      res.cookie('tapenaka_session', persistent.token, getSessionCookieOptions(req));
-      res.json({ token: persistent.token, user: enriched });
-      return;
     }
 
     const user = db.users.find((u) => u.email.toLowerCase() === email);
@@ -3479,7 +3551,9 @@ export async function createApiApp(): Promise<express.Express> {
             sort: 'recent',
             page: 1,
           }),
-          isSupabaseEnabled() ? sbGetRankings(null, 7) : Promise.resolve(computeLocalRankings(7)),
+          isSupabaseEnabled() && isSupabaseHealthyNow()
+            ? sbGetRankings(null, 7).catch(() => computeLocalRankings(7))
+            : Promise.resolve(computeLocalRankings(7)),
         ]);
 
         const topWeek: RankingEntry[] = [];
@@ -3492,15 +3566,16 @@ export async function createApiApp(): Promise<express.Express> {
           topWeek.push(entry);
         };
 
-        for (const r of week7) {
+        for (const r of week7.length > 0 ? week7 : computeLocalRankings(7)) {
           pushWeekEntry(r);
         }
 
         if (topWeek.length < 6) {
-          const week30 = isSupabaseEnabled()
-            ? await sbGetRankings(null, 30)
-            : computeLocalRankings(30);
-          for (const r of week30) {
+          const week30 =
+            isSupabaseEnabled() && isSupabaseHealthyNow()
+              ? await sbGetRankings(null, 30).catch(() => computeLocalRankings(30))
+              : computeLocalRankings(30);
+          for (const r of week30.length > 0 ? week30 : computeLocalRankings(30)) {
             pushWeekEntry(r);
             if (topWeek.length >= 6) break;
           }
@@ -3631,19 +3706,24 @@ export async function createApiApp(): Promise<express.Express> {
       let sourceItems: Item[] = [];
       let seenKeys = new Set<string>();
 
-      if (isSupabaseEnabled() && auth.sbClient) {
-        const { data: rows } = await auth.sbClient
-          .from('watch_events')
-          .select('item_id,item_type,item')
-          .eq('user_id', auth.user.id)
-          .order('viewed_at', { ascending: false })
-          .limit(40);
-        const list = (rows ?? []) as { item_id: string; item_type: ItemType; item: Item }[];
-        seenKeys = new Set(list.map((r) => `${r.item_type}:${r.item_id}`));
-        sourceItems = [
-          ...new Map(list.map((r) => [`${r.item_type}:${r.item_id}`, r.item])).values(),
-        ].slice(0, 3);
-      } else {
+      if (isSupabaseEnabled() && auth.sbClient && isSupabaseHealthyNow()) {
+        try {
+          const { data: rows } = await auth.sbClient
+            .from('watch_events')
+            .select('item_id,item_type,item')
+            .eq('user_id', auth.user.id)
+            .order('viewed_at', { ascending: false })
+            .limit(40);
+          const list = (rows ?? []) as { item_id: string; item_type: ItemType; item: Item }[];
+          seenKeys = new Set(list.map((r) => `${r.item_type}:${r.item_id}`));
+          sourceItems = [
+            ...new Map(list.map((r) => [`${r.item_type}:${r.item_id}`, r.item])).values(),
+          ].slice(0, 3);
+        } catch {
+          // Fall back to local watch events when Supabase fails transiently
+        }
+      }
+      if (sourceItems.length === 0) {
         const userWatches = db.watchEvents
           .filter((w) => w.userId === auth.user.id)
           .sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime());
@@ -4487,7 +4567,7 @@ export async function createApiApp(): Promise<express.Express> {
     });
 
     if (auth) {
-      if (isSupabaseEnabled() && auth.sbClient) {
+      if (isSupabaseEnabled() && auth.sbClient && isSupabaseHealthyNow()) {
         try {
           await auth.sbClient.from('watch_events').insert({
             user_id: auth.user.id,
@@ -4499,17 +4579,16 @@ export async function createApiApp(): Promise<express.Express> {
         } catch {
           // Non-fatal if Supabase watch_events insert fails transiently
         }
-      } else {
-        db.watchEvents.unshift({
-          id: crypto.randomUUID(),
-          userId: auth.user.id,
-          item: rawItem,
-          season,
-          episode,
-          viewedAt: new Date().toISOString(),
-        });
-        if (db.watchEvents.length > 500) db.watchEvents = db.watchEvents.slice(0, 500);
       }
+      db.watchEvents.unshift({
+        id: crypto.randomUUID(),
+        userId: auth.user.id,
+        item: rawItem,
+        season,
+        episode,
+        viewedAt: new Date().toISOString(),
+      });
+      if (db.watchEvents.length > 500) db.watchEvents = db.watchEvents.slice(0, 500);
 
       // Watch history tracking — keep the 6 most recent watched titles
       const list = db.watchProgress[auth.user.id] ?? [];
@@ -4900,24 +4979,29 @@ export async function createApiApp(): Promise<express.Express> {
       return out;
     };
 
-    if (isSupabaseEnabled() && auth.sbClient) {
-      const sbData = await sbGetMemberData(auth.sbClient, auth.user);
-      const enrichedFriends = sbData.friends.map((f) => ({
-        ...f,
-        avatar: resolveUserAvatar(f.id, f.avatar),
-        isPro: isUserPro(f.id),
-      }));
-      const mergedFavorites = mergeFavoriteItems(sbData.favorites, db.favorites[auth.user.id] ?? []);
-      res.json({
-        ...sbData,
-        favorites: mergedFavorites,
-        profile: auth.user,
-        friends: enrichedFriends,
-        ...mapFriendRequests(auth.user.id),
-        progress,
-        history: dedupTop6History(sbData.history),
-      });
-      return;
+    if (isSupabaseEnabled() && auth.sbClient && isSupabaseHealthyNow()) {
+      try {
+        const sbData = await sbGetMemberData(auth.sbClient, auth.user);
+        const enrichedFriends = sbData.friends.map((f) => ({
+          ...f,
+          avatar: resolveUserAvatar(f.id, f.avatar),
+          isPro: isUserPro(f.id),
+        }));
+        const mergedFavorites = mergeFavoriteItems(sbData.favorites, db.favorites[auth.user.id] ?? []);
+        const localHistory = db.watchEvents.filter((w) => w.userId === auth.user.id);
+        res.json({
+          ...sbData,
+          favorites: mergedFavorites,
+          profile: auth.user,
+          friends: enrichedFriends,
+          ...mapFriendRequests(auth.user.id),
+          progress,
+          history: dedupTop6History(sbData.history.length > 0 ? sbData.history : localHistory),
+        });
+        return;
+      } catch {
+        // Fall through cleanly to local SQLite member data
+      }
     }
 
     const favorites = mergeFavoriteItems(db.favorites[auth.user.id] ?? [], []);
@@ -4998,62 +5082,66 @@ export async function createApiApp(): Promise<express.Express> {
       return out;
     };
 
-    if (isSupabaseEnabled() && auth.sbClient) {
-      const localList = db.favorites[auth.user.id] ?? [];
-      const existsLocally = localList.some(
-        (f) => String(f.id).trim() === item.id && f.item_type === item.item_type
-      );
+    if (isSupabaseEnabled() && auth.sbClient && isSupabaseHealthyNow()) {
+      try {
+        const localList = db.favorites[auth.user.id] ?? [];
+        const existsLocally = localList.some(
+          (f) => String(f.id).trim() === item.id && f.item_type === item.item_type
+        );
 
-      const { data: existing, error: selectErr } = await auth.sbClient
-        .from('favorites')
-        .select('item_id')
-        .eq('user_id', auth.user.id)
-        .eq('item_type', item.item_type)
-        .eq('item_id', item.id)
-        .maybeSingle();
+        const { data: existing, error: selectErr } = await auth.sbClient
+          .from('favorites')
+          .select('item_id')
+          .eq('user_id', auth.user.id)
+          .eq('item_type', item.item_type)
+          .eq('item_id', item.id)
+          .maybeSingle();
 
-      if ((!selectErr && existing) || existsLocally) {
-        if (!selectErr && existing) {
-          await auth.sbClient
-            .from('favorites')
-            .delete()
-            .eq('user_id', auth.user.id)
-            .eq('item_type', item.item_type)
-            .eq('item_id', item.id);
+        if ((!selectErr && existing) || existsLocally) {
+          if (!selectErr && existing) {
+            await auth.sbClient
+              .from('favorites')
+              .delete()
+              .eq('user_id', auth.user.id)
+              .eq('item_type', item.item_type)
+              .eq('item_id', item.id);
+          }
+          if (existsLocally) {
+            db.favorites[auth.user.id] = localList.filter(
+              (f) => !(String(f.id).trim() === item.id && f.item_type === item.item_type)
+            );
+            saveDb(db);
+          }
+          invalidateSbMemberCache(auth.user.id);
+          const sbData = await sbGetMemberData(auth.sbClient, auth.user);
+          const merged = mergeFavoritesList(sbData.favorites, db.favorites[auth.user.id] ?? []);
+          res.json({ saved: false, favorites: merged });
+          return;
         }
-        if (existsLocally) {
-          db.favorites[auth.user.id] = localList.filter(
-            (f) => !(String(f.id).trim() === item.id && f.item_type === item.item_type)
-          );
+
+        const { error: insertErr } = await auth.sbClient.from('favorites').insert({
+          user_id: auth.user.id,
+          item_type: item.item_type,
+          item_id: item.id,
+          item,
+        });
+        if (insertErr) {
+          db.favorites[auth.user.id] = [
+            item,
+            ...localList.filter(
+              (f) => !(String(f.id).trim() === item.id && f.item_type === item.item_type)
+            ),
+          ];
           saveDb(db);
         }
         invalidateSbMemberCache(auth.user.id);
         const sbData = await sbGetMemberData(auth.sbClient, auth.user);
         const merged = mergeFavoritesList(sbData.favorites, db.favorites[auth.user.id] ?? []);
-        res.json({ saved: false, favorites: merged });
+        res.json({ saved: true, favorites: merged });
         return;
+      } catch {
+        // Fall back to local SQLite favorites toggle when Supabase fails transiently
       }
-
-      const { error: insertErr } = await auth.sbClient.from('favorites').insert({
-        user_id: auth.user.id,
-        item_type: item.item_type,
-        item_id: item.id,
-        item,
-      });
-      if (insertErr) {
-        db.favorites[auth.user.id] = [
-          item,
-          ...localList.filter(
-            (f) => !(String(f.id).trim() === item.id && f.item_type === item.item_type)
-          ),
-        ];
-        saveDb(db);
-      }
-      invalidateSbMemberCache(auth.user.id);
-      const sbData = await sbGetMemberData(auth.sbClient, auth.user);
-      const merged = mergeFavoritesList(sbData.favorites, db.favorites[auth.user.id] ?? []);
-      res.json({ saved: true, favorites: merged });
-      return;
     }
 
     const current = db.favorites[auth.user.id] ?? [];
@@ -5691,14 +5779,20 @@ export async function createApiApp(): Promise<express.Express> {
       res.setHeader('Cache-Control', 'private, no-cache');
     }
 
-    if (isSupabaseEnabled()) {
-      const comments = (await sbGetComments(auth?.sbClient ?? null, type, id)).map((c) => ({
-        ...c,
-        avatar: resolveUserAvatar(c.userId, c.avatar),
-        isPro: isUserPro(c.userId),
-      }));
-      res.json({ comments });
-      return;
+    if (isSupabaseEnabled() && isSupabaseHealthyNow()) {
+      try {
+        const comments = (await sbGetComments(auth?.sbClient ?? null, type, id)).map((c) => ({
+          ...c,
+          avatar: resolveUserAvatar(c.userId, c.avatar),
+          isPro: isUserPro(c.userId),
+        }));
+        if (comments.length > 0 || isSupabaseHealthyNow()) {
+          res.json({ comments });
+          return;
+        }
+      } catch {
+        // Fall through cleanly to local SQLite comments
+      }
     }
 
     const list = db.comments
@@ -6207,7 +6301,7 @@ export async function createApiApp(): Promise<express.Express> {
     const onlineUsersMap = getOnlineMemberPresence();
     const activeStats = getActivePresenceStats();
 
-    if (isSupabaseEnabled() && auth.sbClient) {
+    if (isSupabaseEnabled() && auth.sbClient && isSupabaseHealthyNow()) {
       try {
         const sbOverview = await sbGetAdminOverview(auth.sbClient);
         const sbReader = createAdminClient() ?? auth.sbClient;
@@ -6265,9 +6359,8 @@ export async function createApiApp(): Promise<express.Express> {
 
         res.json({ ...sbOverview, users: enrichedUsers, recentComments, activeStats });
         return;
-      } catch (err) {
-        res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur Supabase' });
-        return;
+      } catch {
+        // Fall back gracefully to SQLite overview + warning when Supabase is unhealthy
       }
     }
 
@@ -6800,8 +6893,156 @@ export async function createApiApp(): Promise<express.Express> {
       },
       smtp: getAdminSmtpStatus(),
       site: await getSiteConfig(),
+      supabase: getRuntimeSupabaseSummary(),
       supabaseServiceRoleConfigured: Boolean(createAdminClient()),
       persistence: getPersistenceSummary(),
+    });
+  });
+
+  app.put('/api/admin/settings/supabase', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+
+    const prev = db.settings.supabase ?? {};
+    const prevSummary = getRuntimeSupabaseSummary();
+
+    let nextUrl = prev.url ?? '';
+    if (req.body?.clearUrl) {
+      nextUrl = '';
+    } else if (typeof req.body?.url === 'string') {
+      const urlCheck = validateSupabaseUrl(req.body.url);
+      if (!urlCheck.ok) {
+        res.status(400).json({ error: urlCheck.error });
+        return;
+      }
+      nextUrl = urlCheck.url;
+    }
+
+    let nextAnonKey = prev.anonKey ?? '';
+    if (req.body?.clearAnonKey) {
+      nextAnonKey = '';
+    } else if (typeof req.body?.anonKey === 'string') {
+      const trimmed = req.body.anonKey.trim();
+      if (trimmed) {
+        if (trimmed.length < 6 || trimmed.length > 1024 || /[\r\n\0]/.test(trimmed)) {
+          res.status(400).json({ error: 'Clé publique Supabase (Anon/Publishable) invalide.' });
+          return;
+        }
+        nextAnonKey = trimmed;
+      }
+    }
+
+    let nextServiceRoleKey = prev.serviceRoleKey ?? '';
+    if (req.body?.clearServiceRoleKey) {
+      nextServiceRoleKey = '';
+    } else if (typeof req.body?.serviceRoleKey === 'string') {
+      const trimmed = req.body.serviceRoleKey.trim();
+      if (trimmed) {
+        if (trimmed.length < 6 || trimmed.length > 1024 || /[\r\n\0]/.test(trimmed)) {
+          res.status(400).json({ error: 'Clé secrète SUPABASE_SERVICE_ROLE_KEY invalide.' });
+          return;
+        }
+        nextServiceRoleKey = trimmed;
+      }
+    }
+
+    const nextEnabled =
+      typeof req.body?.enabled === 'boolean'
+        ? req.body.enabled
+        : prev.enabled !== undefined
+          ? prev.enabled
+          : prevSummary.enabled;
+
+    const envUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+    const envAnon = (
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+
+    if (nextEnabled && (!(nextUrl || envUrl) || !(nextAnonKey || envAnon))) {
+      res.status(400).json({
+        error: 'Renseignez SUPABASE_URL et SUPABASE_ANON_KEY avant d’activer Supabase.',
+      });
+      return;
+    }
+
+    db.settings.supabase = {
+      enabled: nextEnabled,
+      url: nextUrl,
+      anonKey: nextAnonKey,
+      serviceRoleKey: nextServiceRoleKey,
+    };
+    saveDb(db);
+    applyRuntimeSupabaseConfigFromDb();
+    invalidateSbSettingsCache();
+    upstreamCache.deleteByPrefix('home:');
+
+    let synced: boolean | null = null;
+    if (req.body?.syncSettings && isSupabaseEnabled()) {
+      synced = await syncCoreSettingsToSupabase({
+        api_origin: db.settings.api_origin,
+        catalogue_api_url: db.settings.catalogue_api_url || DEFAULT_CATALOGUE_API_URL,
+        slider_api_url: db.settings.slider_api_url || DEFAULT_SLIDER_API_URL,
+        detail_api_url: db.settings.detail_api_url || DEFAULT_DETAIL_API_URL,
+        embed_provider: db.settings.embed_provider || db.settings.api_origin || DEFAULT_ORIGIN,
+        tmdb_api_key: db.settings.tmdb_api_key || DEFAULT_TMDB_API_KEY,
+        site_name: db.settings.site_name || DEFAULT_SITE_CONFIG.siteName,
+        favicon_url: db.settings.favicon_url || DEFAULT_SITE_CONFIG.faviconUrl,
+        ...db.settings.players,
+      });
+    }
+
+    res.json({
+      supabase: getRuntimeSupabaseSummary(),
+      supabaseServiceRoleConfigured: Boolean(createAdminClient()),
+      persistence: getPersistenceSummary(),
+      backend: isSupabaseEnabled() ? 'supabase' : 'local',
+      ...(synced !== null ? { synced } : {}),
+    });
+  });
+
+  app.post('/api/admin/settings/supabase/test', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+
+    let overrideUrl: string | undefined;
+    if (typeof req.body?.url === 'string' && req.body.url.trim()) {
+      const check = validateSupabaseUrl(req.body.url);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      overrideUrl = check.url;
+    }
+    const overrideAnon =
+      typeof req.body?.anonKey === 'string' && req.body.anonKey.trim()
+        ? req.body.anonKey.trim()
+        : undefined;
+    const overrideService =
+      typeof req.body?.serviceRoleKey === 'string' && req.body.serviceRoleKey.trim()
+        ? req.body.serviceRoleKey.trim()
+        : undefined;
+
+    const report = await testSupabaseConnection({
+      url: overrideUrl,
+      anonKey: overrideAnon,
+      serviceRoleKey: overrideService,
+    });
+    res.json({
+      report,
+      supabase: getRuntimeSupabaseSummary(),
+    });
+  });
+
+  app.post('/api/admin/settings/supabase/reset-circuit', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    resetSupabaseCircuit();
+    res.json({
+      supabase: getRuntimeSupabaseSummary(),
     });
   });
 
@@ -6873,23 +7114,14 @@ export async function createApiApp(): Promise<express.Express> {
       }
     }
 
-    if (isSupabaseEnabled() && auth.sbClient) {
-      const writer = createAdminClient() ?? auth.sbClient;
-      const now = new Date().toISOString();
-      const { error } = await writer.from('app_settings').upsert([
-        { key: 'site_name', value: rawName, updated_at: now },
-        { key: 'favicon_url', value: nextFaviconUrl, updated_at: now },
-      ]);
-      if (error) {
-        res.status(400).json({ error: error.message });
-        return;
-      }
-    }
-
     db.settings.site_name = rawName;
     db.settings.favicon_url = nextFaviconUrl;
     saveDb(db);
     invalidateSbSettingsCache();
+    scheduleSupabaseSettingSync({
+      site_name: rawName,
+      favicon_url: nextFaviconUrl,
+    });
 
     res.json({
       site: {
@@ -6960,18 +7192,16 @@ export async function createApiApp(): Promise<express.Express> {
       sentCount = 1;
     } else {
       let knownUserIds: string[] = [];
-      if (isSupabaseEnabled() && auth.sbClient) {
+      if (isSupabaseEnabled() && auth.sbClient && isSupabaseHealthyNow()) {
         try {
           const sbOverview = await sbGetAdminOverview(auth.sbClient);
           knownUserIds = sbOverview.users.map((u) => u.id);
-        } catch (err) {
-          res.status(500).json({
-            error: err instanceof Error ? err.message : 'Impossible de charger les utilisateurs Supabase.',
-          });
-          return;
+        } catch {
+          knownUserIds = [];
         }
-      } else {
-        knownUserIds = db.users.map((u) => u.id);
+      }
+      if (knownUserIds.length === 0) {
+        knownUserIds = [...new Set([...db.users.map((u) => u.id), ...listUserDirectoryIds()])];
       }
 
       let recipientIds: string[] = [];
@@ -7187,18 +7417,10 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
     const clean = raw.replace(/\/+$/, '');
-    if (isSupabaseEnabled() && auth.sbClient) {
-      const { error } = await auth.sbClient
-        .from('app_settings')
-        .upsert({ key: 'embed_provider', value: clean, updated_at: new Date().toISOString() });
-      if (error) {
-        res.status(400).json({ error: error.message });
-        return;
-      }
-    }
     db.settings.embed_provider = clean;
     saveDb(db);
     invalidateSbSettingsCache();
+    scheduleSupabaseSettingSync({ embed_provider: clean });
     res.json({ embedProvider: clean });
   });
 
@@ -7211,18 +7433,10 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
     const nextKey = rawKey || DEFAULT_TMDB_API_KEY;
-    if (isSupabaseEnabled() && auth.sbClient) {
-      const { error } = await auth.sbClient
-        .from('app_settings')
-        .upsert({ key: 'tmdb_api_key', value: nextKey, updated_at: new Date().toISOString() });
-      if (error) {
-        res.status(400).json({ error: error.message });
-        return;
-      }
-    }
     db.settings.tmdb_api_key = nextKey;
     saveDb(db);
     invalidateSbSettingsCache();
+    scheduleSupabaseSettingSync({ tmdb_api_key: nextKey });
     upstreamCache.clear();
     clearTmdbCache();
     res.json({ tmdbApiKey: nextKey });
@@ -7239,19 +7453,10 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
     const clean = raw.replace(/\/+$/, '');
-    if (isSupabaseEnabled() && auth.sbClient) {
-      const { error } = await auth.sbClient
-        .from('app_settings')
-        .upsert({ key: 'api_origin', value: clean, updated_at: new Date().toISOString() });
-      if (error) {
-        res.status(400).json({ error: error.message });
-        return;
-      }
-    } else {
-      db.settings.api_origin = clean;
-      saveDb(db);
-    }
+    db.settings.api_origin = clean;
+    saveDb(db);
     invalidateSbSettingsCache();
+    scheduleSupabaseSettingSync({ api_origin: clean });
     upstreamCache.clear();
     clearHomeSectionApiCache();
     res.json({ origin: clean });
@@ -7301,21 +7506,12 @@ export async function createApiApp(): Promise<express.Express> {
     db.settings.detail_api_url = detailCheck.url;
     saveDb(db);
 
-    if (isSupabaseEnabled() && auth.sbClient) {
-      try {
-        const writer = createAdminClient() ?? auth.sbClient;
-        const now = new Date().toISOString();
-        await writer.from('app_settings').upsert([
-          { key: 'catalogue_api_url', value: catCheck.url, updated_at: now },
-          { key: 'slider_api_url', value: sliderCheck.url, updated_at: now },
-          { key: 'detail_api_url', value: detailCheck.url, updated_at: now },
-        ]);
-      } catch {
-        // Non-fatal: SQLite persistence remains authoritative
-      }
-    }
-
     invalidateSbSettingsCache();
+    scheduleSupabaseSettingSync({
+      catalogue_api_url: catCheck.url,
+      slider_api_url: sliderCheck.url,
+      detail_api_url: detailCheck.url,
+    });
     upstreamCache.clear();
     clearHomeSectionApiCache();
     res.json({
@@ -7367,20 +7563,6 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
 
-    if (isSupabaseEnabled() && auth.sbClient) {
-      const writer = createAdminClient() ?? auth.sbClient;
-      const now = new Date().toISOString();
-      const { error } = await writer.from('app_settings').upsert([
-        { key: 'pinoy_api_url', value: apiValidation.url, updated_at: now },
-        { key: 'pinoy_media_base_url', value: mediaValidation.url, updated_at: now },
-        { key: 'pinoy_player_template', value: playerValidation.template, updated_at: now },
-        { key: 'pinoy_download_message', value: nextDownloadMessage, updated_at: now },
-      ]);
-      if (error) {
-        res.status(400).json({ error: error.message });
-        return;
-      }
-    }
     db.settings.pinoy_api_url = apiValidation.url;
     db.settings.pinoy_media_base_url = mediaValidation.url;
     db.settings.pinoy_player_template = playerValidation.template;
@@ -7393,6 +7575,12 @@ export async function createApiApp(): Promise<express.Express> {
       downloadRestrictionMessage: nextDownloadMessage,
     });
     invalidateSbSettingsCache();
+    scheduleSupabaseSettingSync({
+      pinoy_api_url: apiValidation.url,
+      pinoy_media_base_url: mediaValidation.url,
+      pinoy_player_template: playerValidation.template,
+      pinoy_download_message: nextDownloadMessage,
+    });
     clearPinoyCache();
     res.json({
       pinoyApiUrl: apiValidation.url,
@@ -7439,20 +7627,11 @@ export async function createApiApp(): Promise<express.Express> {
     }
     saveDb(db);
 
-    if (isSupabaseEnabled() && auth.sbClient) {
-      try {
-        const writer = createAdminClient() ?? auth.sbClient;
-        const now = new Date().toISOString();
-        await writer.from('app_settings').upsert([
-          { key: 'film_download_api_url', value: urlValidation.url, updated_at: now },
-          { key: 'film_download_message', value: nextMessage, updated_at: now },
-        ]);
-      } catch {
-        // Non-fatal: SQLite persistence remains authoritative for API credentials & settings
-      }
-    }
-
     invalidateSbSettingsCache();
+    scheduleSupabaseSettingSync({
+      film_download_api_url: urlValidation.url,
+      film_download_message: nextMessage,
+    });
     clearFilmDownloadsCache();
 
     const effectiveKey = getFilmDownloadApiKey();
@@ -7508,20 +7687,12 @@ export async function createApiApp(): Promise<express.Express> {
       nextPlayers[key] = val;
     }
 
-    if (isSupabaseEnabled() && auth.sbClient) {
-      const now = new Date().toISOString();
-      const { error } = await auth.sbClient
-        .from('app_settings')
-        .upsert(PLAYER_KEYS.map((k) => ({ key: k, value: nextPlayers[k], updated_at: now })));
-      if (error) {
-        res.status(400).json({ error: error.message });
-        return;
-      }
-    } else {
-      db.settings.players = nextPlayers;
-      saveDb(db);
-    }
+    db.settings.players = nextPlayers;
+    saveDb(db);
     invalidateSbSettingsCache();
+    scheduleSupabaseSettingSync(
+      Object.fromEntries(PLAYER_KEYS.map((k) => [k, nextPlayers[k]]))
+    );
     res.json({ players: nextPlayers });
   });
 
@@ -8583,7 +8754,9 @@ export async function createApiApp(): Promise<express.Express> {
     res.json({ ok: true });
   });
 
-  await hydrateModulesFromSupabase();
+  // Non-blocking boot hydration from Supabase so an unhealthy Supabase instance never delays server startup
+  void hydrateModulesFromSupabase();
+  void hydrateCoreSettingsFromSupabaseIfUnset();
 
   // Global API error middleware (captures uncaught Express route exceptions without leaking stack traces)
   app.use(

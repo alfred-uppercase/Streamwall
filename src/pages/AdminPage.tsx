@@ -39,6 +39,7 @@ import type {
   FilmDownloadItem,
   PlayerKey,
   PlayerTemplates,
+  SupabaseTestReport,
 } from '../shared/types';
 import { api, useAuth } from '../lib/client';
 import { useDocumentTitle, useSiteConfig } from '../lib/siteConfig';
@@ -239,6 +240,13 @@ export function AdminPage() {
     message: string;
   } | null>(null);
   const filmDlInitRef = useRef(false);
+  const [sbEnabledInput, setSbEnabledInput] = useState(false);
+  const [sbUrlInput, setSbUrlInput] = useState('');
+  const [sbAnonKeyInput, setSbAnonKeyInput] = useState('');
+  const [sbServiceRoleKeyInput, setSbServiceRoleKeyInput] = useState('');
+  const [sbSyncSettingsInput, setSbSyncSettingsInput] = useState(false);
+  const [sbTestReport, setSbTestReport] = useState<SupabaseTestReport | null>(null);
+  const sbInitRef = useRef(false);
   const [healthReport, setHealthReport] = useState<ApiHealthReport | null>(null);
   const [playerEdits, setPlayerEdits] = useState<Partial<PlayerTemplates>>({});
 
@@ -284,6 +292,13 @@ export function AdminPage() {
         'Le téléchargement direct est réservé aux membres Pro et aux administrateurs.'
     );
   }, [settingsQuery.data?.filmDownload]);
+
+  useEffect(() => {
+    if (!settingsQuery.data?.supabase || sbInitRef.current) return;
+    sbInitRef.current = true;
+    setSbEnabledInput(settingsQuery.data.supabase.enabled);
+    setSbUrlInput(settingsQuery.data.supabase.url ?? '');
+  }, [settingsQuery.data?.supabase]);
 
   const saveSiteConfigMutation = useMutation({
     mutationFn: (payload: {
@@ -394,6 +409,61 @@ export function AdminPage() {
       }),
     onSuccess: (report) => setHealthReport(report),
     onError: () => toast.error('Échec du diagnostic distant'),
+  });
+
+  const saveSupabaseMutation = useMutation({
+    mutationFn: (payload: {
+      enabled?: boolean;
+      url?: string;
+      clearUrl?: boolean;
+      anonKey?: string;
+      clearAnonKey?: boolean;
+      serviceRoleKey?: string;
+      clearServiceRoleKey?: boolean;
+      syncSettings?: boolean;
+    }) => api.adminSaveSupabase(payload),
+    onSuccess: (res) => {
+      setSbEnabledInput(res.supabase.enabled);
+      setSbUrlInput(res.supabase.url);
+      setSbAnonKeyInput('');
+      setSbServiceRoleKeyInput('');
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
+      toast.success(
+        res.supabase.enabled
+          ? res.synced
+            ? 'Configuration Supabase enregistrée et paramètres synchronisés'
+            : 'Configuration Supabase enregistrée'
+          : 'Supabase désactivé — Mode API-First local actif'
+      );
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : 'Configuration Supabase invalide'),
+  });
+
+  const testSupabaseMutation = useMutation({
+    mutationFn: (payload?: { url?: string; anonKey?: string; serviceRoleKey?: string }) =>
+      api.adminTestSupabase(payload),
+    onSuccess: (res) => {
+      setSbTestReport(res.report);
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+      if (res.report.ok) {
+        toast.success(res.report.message);
+      } else {
+        toast.error(res.report.message);
+      }
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : 'Échec du test Supabase'),
+  });
+
+  const resetSupabaseCircuitMutation = useMutation({
+    mutationFn: () => api.adminResetSupabaseCircuit(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+      toast.success('Coupe-circuit Supabase réinitialisé');
+    },
+    onError: () => toast.error('Impossible de réinitialiser le coupe-circuit'),
   });
 
   const savePlayersMutation = useMutation({
@@ -707,6 +777,262 @@ export function AdminPage() {
               </div>
             </section>
           )}
+
+          {/* Complete Supabase Configuration & API-First Resilience */}
+          <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+              <div className="flex items-start gap-3">
+                <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background text-primary">
+                  <ShieldCheck className="size-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-foreground">
+                    Configuration Supabase & Résilience API-First
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    La récolte des films, séries, animés, Hero Slider, recherche, fiches détails et lecteurs fonctionnent en{' '}
+                    <strong className="font-medium text-foreground">API-First</strong> directement depuis vos APIs PHP et SQLite WAL, sans jamais dépendre de Supabase.
+                  </p>
+                </div>
+              </div>
+
+              {settingsQuery.data?.supabase && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                      settingsQuery.data.supabase.circuit.status === 'healthy'
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                        : settingsQuery.data.supabase.circuit.status === 'open'
+                          ? 'border-red-500/30 bg-red-500/10 text-red-400'
+                          : settingsQuery.data.supabase.circuit.status === 'degraded'
+                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+                            : 'border-border bg-background text-muted-foreground'
+                    }`}
+                  >
+                    {settingsQuery.data.supabase.circuit.status === 'healthy' ? (
+                      <CheckCircle2 className="size-3.5" />
+                    ) : settingsQuery.data.supabase.circuit.status === 'open' ? (
+                      <AlertTriangle className="size-3.5" />
+                    ) : (
+                      <Database className="size-3.5" />
+                    )}
+                    <span>
+                      {settingsQuery.data.supabase.circuit.status === 'healthy'
+                        ? 'Supabase opérationnel'
+                        : settingsQuery.data.supabase.circuit.status === 'open'
+                          ? 'Supabase unhealthy — Coupe-circuit actif (mode secours SQLite)'
+                          : settingsQuery.data.supabase.circuit.status === 'degraded'
+                            ? 'Supabase dégradé'
+                            : 'Supabase désactivé (100% API-First local)'}
+                    </span>
+                  </span>
+
+                  <span className="rounded-md border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
+                    Source :{' '}
+                    {settingsQuery.data.supabase.source === 'admin'
+                      ? 'Admin'
+                      : settingsQuery.data.supabase.source === 'env'
+                        ? 'Variables env'
+                        : 'Non configuré'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {settingsQuery.data?.supabase?.circuit.lastError &&
+              settingsQuery.data.supabase.circuit.status !== 'disabled' && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-amber-300">
+                      Dernier incident Supabase détecté ({settingsQuery.data.supabase.circuit.consecutiveFailures} échec(s))
+                    </p>
+                    <p className="font-mono text-[11px] text-amber-200/90">
+                      {settingsQuery.data.supabase.circuit.lastError}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={resetSupabaseCircuitMutation.isPending}
+                    onClick={() => resetSupabaseCircuitMutation.mutate()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-background/80 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-background"
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>Réinitialiser le coupe-circuit</span>
+                  </button>
+                </div>
+              )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveSupabaseMutation.mutate({
+                  enabled: sbEnabledInput,
+                  url: sbUrlInput.trim(),
+                  anonKey: sbAnonKeyInput.trim() || undefined,
+                  serviceRoleKey: sbServiceRoleKeyInput.trim() || undefined,
+                  syncSettings: sbSyncSettingsInput,
+                });
+              }}
+              className="space-y-4"
+            >
+              <label className="flex items-start gap-3 rounded-lg border border-border bg-background/60 p-3.5 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sbEnabledInput}
+                  onChange={(e) => setSbEnabledInput(e.target.checked)}
+                  className="mt-0.5 size-4 rounded border-input accent-primary"
+                />
+                <span>
+                  <span className="block font-semibold text-foreground">
+                    Activer Supabase (Authentification cloud & profils membres)
+                  </span>
+                  <span className="mt-0.5 block text-muted-foreground">
+                    Décochez pour fonctionner à 100% sur SQLite local + vos APIs PHP sans aucun appel réseau vers Supabase. Si activé et que Supabase tombe en panne (timeout &gt; 2,5 s ou erreur 5xx), le coupe-circuit isole Supabase pendant 45 s et maintient le site fluide.
+                  </span>
+                </span>
+              </label>
+
+              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                <label className="block space-y-1.5 text-xs">
+                  <span className="block font-medium text-foreground">SUPABASE_URL</span>
+                  <input
+                    type="url"
+                    value={sbUrlInput}
+                    onChange={(e) => setSbUrlInput(e.target.value)}
+                    placeholder="https://votre-projet.supabase.co"
+                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                  />
+                </label>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-medium text-foreground">
+                      SUPABASE_ANON_KEY / Publishable
+                    </label>
+                    {settingsQuery.data?.supabase?.anonKeyConfigured && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          saveSupabaseMutation.mutate({ clearAnonKey: true })
+                        }
+                        className="text-[11px] font-medium text-red-400 hover:underline"
+                      >
+                        Effacer override
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={sbAnonKeyInput}
+                    onChange={(e) => setSbAnonKeyInput(e.target.value)}
+                    placeholder={
+                      settingsQuery.data?.supabase?.anonKeyConfigured
+                        ? `Configurée (${settingsQuery.data.supabase.anonKeyMask})`
+                        : 'eyJ... ou sb_publishable_...'
+                    }
+                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-medium text-foreground">
+                      SUPABASE_SERVICE_ROLE_KEY (secrète)
+                    </label>
+                    {settingsQuery.data?.supabase?.serviceRoleKeyConfigured && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          saveSupabaseMutation.mutate({ clearServiceRoleKey: true })
+                        }
+                        className="text-[11px] font-medium text-red-400 hover:underline"
+                      >
+                        Effacer clé secrète
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={sbServiceRoleKeyInput}
+                    onChange={(e) => setSbServiceRoleKeyInput(e.target.value)}
+                    placeholder={
+                      settingsQuery.data?.supabase?.serviceRoleKeyConfigured
+                        ? `Configurée (${settingsQuery.data.supabase.serviceRoleKeyMask})`
+                        : 'sb_secret_... (jamais renvoyée au navigateur)'
+                    }
+                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {sbTestReport && (
+                <div
+                  className={`rounded-lg border px-4 py-3 text-xs ${
+                    sbTestReport.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-red-500/30 bg-red-500/10 text-red-300'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                    <span>{sbTestReport.message}</span>
+                    <span className="font-mono text-[11px]">{sbTestReport.latencyMs} ms</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-3 text-[11px] opacity-90">
+                    <span>Auth Health : {sbTestReport.authHealthOk ? 'OK' : 'Échec'}</span>
+                    <span>PostgREST : {sbTestReport.restOk ? 'OK' : 'Échec'}</span>
+                    <span>
+                      Service Role :{' '}
+                      {sbTestReport.serviceRoleOk === null
+                        ? 'Non renseignée'
+                        : sbTestReport.serviceRoleOk
+                          ? 'OK'
+                          : 'Échec'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sbSyncSettingsInput}
+                    onChange={(e) => setSbSyncSettingsInput(e.target.checked)}
+                    className="size-3.5 rounded border-input accent-primary"
+                  />
+                  <span>Synchroniser les réglages APIs/Site vers Supabase à l’enregistrement</span>
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={testSupabaseMutation.isPending}
+                    onClick={() =>
+                      testSupabaseMutation.mutate({
+                        url: sbUrlInput.trim() || undefined,
+                        anonKey: sbAnonKeyInput.trim() || undefined,
+                        serviceRoleKey: sbServiceRoleKeyInput.trim() || undefined,
+                      })
+                    }
+                    className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-accent"
+                  >
+                    <RefreshCw className={`size-3.5 ${testSupabaseMutation.isPending ? 'animate-spin' : ''}`} />
+                    <span>Tester Supabase</span>
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={saveSupabaseMutation.isPending}
+                    className="rounded-lg bg-primary px-5 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {saveSupabaseMutation.isPending ? 'Enregistrement…' : 'Enregistrer Supabase'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
 
           {/* Site Name & Favicon Configuration */}
           <section className="rounded-xl border border-border bg-card p-6 space-y-5">

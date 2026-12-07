@@ -1251,3 +1251,37 @@ export interface CustomApiTestReport {
   message: string;
 }
 
+export type SupabaseCircuitStatus = 'healthy' | 'degraded' | 'open' | 'disabled';
+
+export interface SupabaseCircuitState {
+  status: SupabaseCircuitStatus;
+  consecutiveFailures: number;
+  openUntil: string | null;
+  lastError: string | null;
+  lastLatencyMs: number | null;
+  lastCheckedAt: string | null;
+  lastHealthyAt: string | null;
+}
+
+export interface SupabaseAdminConfig {
+  enabled: boolean;
+  url: string;
+  anonKeyConfigured: boolean;
+  anonKeyMask: string;
+  serviceRoleKeyConfigured: boolean;
+  serviceRoleKeyMask: string;
+  source: 'admin' | 'env' | 'none';
+  hasEnvFallback: boolean;
+  circuit: SupabaseCircuitState;
+}
+
+export interface SupabaseTestReport {
+  ok: boolean;
+  url: string;
+  latencyMs: number;
+  authHealthOk: boolean;
+  restOk: boolean;
+  serviceRoleOk: boolean | null;
+  message: string;
+  checkedAt: string;
+}

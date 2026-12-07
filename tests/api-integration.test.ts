@@ -3461,3 +3461,226 @@ test('Admin Configuration & API exposes and persists Catalogue (all movies) and 
     });
   }
 });
+
+test('Admin Supabase configuration (RBAC, SSRF, masking) & API-First resilience when Supabase is unhealthy', async () => {
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const memberAuth = (await memberLogin.json()) as { token: string };
+
+  // 1. Non-admin cannot modify or test Supabase settings
+  const memberRes = await fetch(`${baseUrl}/api/admin/settings/supabase`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${memberAuth.token}`,
+    },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(memberRes.status, 403);
+
+  // 2. SSRF & non-HTTPS URLs rejected
+  for (const badUrl of [
+    'http://127.0.0.1:54321',
+    'https://169.254.169.254',
+    'http://myproj.supabase.co',
+    'https://localhost:8443',
+  ]) {
+    const badRes = await fetch(`${baseUrl}/api/admin/settings/supabase`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ enabled: true, url: badUrl, anonKey: 'sb_publishable_testkey123456' }),
+    });
+    assert.equal(badRes.status, 400, `Expected 400 for ${badUrl}`);
+  }
+
+  const realFetch = globalThis.fetch;
+  let sbCallCount = 0;
+  let sbHealthyMode = false;
+
+  try {
+    // 3. Configure Supabase with real secret keys & mock unhealthy Supabase returning HTTP 503
+    const saveRes = await realFetch(`${baseUrl}/api/admin/settings/supabase`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        enabled: true,
+        url: 'https://mock-sb.example.com',
+        anonKey: 'sb_publishable_anonkey_1234567890',
+        serviceRoleKey: 'sb_secret_servicerole_secretvalue_987654',
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saveJson = (await saveRes.json()) as {
+      supabase: {
+        enabled: boolean;
+        url: string;
+        anonKeyConfigured: boolean;
+        anonKeyMask: string;
+        serviceRoleKeyConfigured: boolean;
+        serviceRoleKeyMask: string;
+        source: string;
+      };
+    };
+    assert.equal(saveJson.supabase.enabled, true);
+    assert.equal(saveJson.supabase.url, 'https://mock-sb.example.com');
+    assert.equal(saveJson.supabase.anonKeyConfigured, true);
+    assert.equal(saveJson.supabase.serviceRoleKeyConfigured, true);
+    assert.equal(saveJson.supabase.source, 'admin');
+    // Secret keys must NEVER be leaked raw in responses
+    assert.ok(!JSON.stringify(saveJson).includes('servicerole_secretvalue'));
+    assert.ok(!JSON.stringify(saveJson).includes('anonkey_1234567890'));
+
+    // Mock fetch: Supabase is 503 unhealthy while PHP media APIs & site routes remain live
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (target.startsWith('https://mock-sb.example.com')) {
+        sbCallCount += 1;
+        if (!sbHealthyMode) {
+          return new Response(JSON.stringify({ message: 'Supabase unhealthy' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ status: 'ok', users: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+
+    // 4. Test unhealthy diagnostic report & circuit-breaker tripping
+    const unhealthyTestRes = await realFetch(`${baseUrl}/api/admin/settings/supabase/test`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(unhealthyTestRes.status, 200);
+    const unhealthyTestJson = (await unhealthyTestRes.json()) as {
+      report: { ok: boolean; authHealthOk: boolean; restOk: boolean };
+      supabase: { circuit: { status: string } };
+    };
+    assert.equal(unhealthyTestJson.report.ok, false);
+    assert.equal(unhealthyTestJson.report.authHealthOk, false);
+    assert.equal(unhealthyTestJson.report.restOk, false);
+
+    // Trigger one more unhealthy RPC check via home or a second test to guarantee circuit is open
+    const secondTestRes = await realFetch(`${baseUrl}/api/admin/settings/supabase/test`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const secondTestJson = (await secondTestRes.json()) as {
+      supabase: { circuit: { status: string; consecutiveFailures: number } };
+    };
+    assert.equal(secondTestJson.supabase.circuit.status, 'open');
+    assert.ok(secondTestJson.supabase.circuit.consecutiveFailures >= 2);
+
+    // 5. While Supabase circuit is OPEN / unhealthy, API-First media & site routes MUST succeed fast with ZERO calls to Supabase!
+    const callsBeforeMedia = sbCallCount;
+    const t0 = Date.now();
+    const [homeRes, catRes, siteCfgRes, commentsRes, memberDataRes] = await Promise.all([
+      realFetch(`${baseUrl}/api/home`),
+      realFetch(`${baseUrl}/api/catalogue?page=1`),
+      realFetch(`${baseUrl}/api/site/config`),
+      realFetch(`${baseUrl}/api/comments/film/1`),
+      realFetch(`${baseUrl}/api/member`, {
+        headers: { Authorization: `Bearer ${memberAuth.token}` },
+      }),
+    ]);
+    const elapsedMs = Date.now() - t0;
+
+    assert.equal(homeRes.status, 200);
+    assert.equal(catRes.status, 200);
+    assert.equal(siteCfgRes.status, 200);
+    assert.equal(commentsRes.status, 200);
+    assert.equal(memberDataRes.status, 200);
+    // Media harvesting & public config must NOT call Supabase at all
+    assert.equal(sbCallCount, callsBeforeMedia);
+    assert.ok(elapsedMs < 3000, `Expected API-First response < 3s even with Supabase unhealthy, took ${elapsedMs}ms`);
+
+    // 6. Test healthy recovery via /test
+    sbHealthyMode = true;
+    const healthyTestRes = await realFetch(`${baseUrl}/api/admin/settings/supabase/test`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(healthyTestRes.status, 200);
+    const healthyTestJson = (await healthyTestRes.json()) as {
+      report: { ok: boolean; authHealthOk: boolean; restOk: boolean; serviceRoleOk: boolean | null };
+      supabase: { circuit: { status: string } };
+    };
+    assert.equal(healthyTestJson.report.ok, true);
+    assert.equal(healthyTestJson.report.authHealthOk, true);
+    assert.equal(healthyTestJson.report.restOk, true);
+    assert.equal(healthyTestJson.report.serviceRoleOk, true);
+    assert.equal(healthyTestJson.supabase.circuit.status, 'healthy');
+
+    // 7. Admin can disable Supabase cleanly back to 100% local API-First mode without losing session
+    const disableRes = await realFetch(`${baseUrl}/api/admin/settings/supabase`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        enabled: false,
+        clearUrl: true,
+        clearAnonKey: true,
+        clearServiceRoleKey: true,
+      }),
+    });
+    assert.equal(disableRes.status, 200);
+    const disableJson = (await disableRes.json()) as {
+      backend: string;
+      supabase: { enabled: boolean; circuit: { status: string } };
+    };
+    assert.equal(disableJson.backend, 'local');
+    assert.equal(disableJson.supabase.enabled, false);
+    assert.equal(disableJson.supabase.circuit.status, 'disabled');
+  } finally {
+    globalThis.fetch = realFetch;
+    await realFetch(`${baseUrl}/api/admin/settings/supabase`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        enabled: false,
+        clearUrl: true,
+        clearAnonKey: true,
+        clearServiceRoleKey: true,
+      }),
+    });
+  }
+});
+

@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { UserProfile } from '../shared/types.ts';
 import { InFlightCoalescer, TimedLruCache } from './cacheUtils.ts';
 import { getSqliteDb } from './persistentDb.ts';
-import { createAnonClient, createUserClient, sbResolveUser } from './supabaseAdapter.ts';
+import { createAnonClient, createUserClient, isSupabaseHealthyNow, sbResolveUser } from './supabaseAdapter.ts';
 
 export const SESSION_TTL_MS = 35 * 86_400_000; // 35 days (> 1 month)
 const SLIDE_INTERVAL_MS = 3_600_000; // Refresh last_seen / expires_at in SQLite at most once/hour
@@ -265,6 +265,14 @@ export async function resolvePersistentSupabaseSession(
     return null;
   }
 
+  // If Supabase circuit is open / unhealthy, serve cached user snapshot instantaneously (0ms)
+  if (!isSupabaseHealthyNow() && session.userSnapshot) {
+    return {
+      user: session.userSnapshot,
+      client: session.sbAccessToken ? createUserClient(session.sbAccessToken) : createAnonClient(),
+    };
+  }
+
   const now = Date.now();
   const sbExp = session.sbExpiresAt ?? (session.sbAccessToken ? decodeJwtExpiryMs(session.sbAccessToken) : null);
 
@@ -275,10 +283,23 @@ export async function resolvePersistentSupabaseSession(
       session.userSnapshot = resolved.user;
       return resolved;
     }
+    // If Supabase just tripped into unhealthy state, return snapshot immediately without attempting a second slow call
+    if (!isSupabaseHealthyNow() && session.userSnapshot) {
+      return {
+        user: session.userSnapshot,
+        client: createUserClient(session.sbAccessToken),
+      };
+    }
   }
 
   // Otherwise refresh via single coalesced request so concurrent browser API calls don't double-spend single-use refresh_token
   if (!session.sbRefreshToken) {
+    if (!isSupabaseHealthyNow() && session.userSnapshot) {
+      return {
+        user: session.userSnapshot,
+        client: session.sbAccessToken ? createUserClient(session.sbAccessToken) : createAnonClient(),
+      };
+    }
     return null;
   }
 
@@ -289,11 +310,24 @@ export async function resolvePersistentSupabaseSession(
       return null;
     }
 
+    if (!isSupabaseHealthyNow() && latest.userSnapshot) {
+      return {
+        user: latest.userSnapshot,
+        client: latest.sbAccessToken ? createUserClient(latest.sbAccessToken) : createAnonClient(),
+      };
+    }
+
     const latestExp =
       latest.sbExpiresAt ?? (latest.sbAccessToken ? decodeJwtExpiryMs(latest.sbAccessToken) : null);
     if (latest.sbAccessToken && (!latestExp || latestExp - 120_000 > Date.now())) {
       const resolved = await sbResolveUser(latest.sbAccessToken);
       if (resolved) return resolved;
+      if (!isSupabaseHealthyNow() && latest.userSnapshot) {
+        return {
+          user: latest.userSnapshot,
+          client: createUserClient(latest.sbAccessToken),
+        };
+      }
     }
 
     try {

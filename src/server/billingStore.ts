@@ -235,6 +235,10 @@ export function registerUserDirectoryEntry(userId: string, email?: string, usern
   saveBillingDb(billingDb);
 }
 
+export function listUserDirectoryIds(): string[] {
+  return Object.keys(billingDb.userDirectory ?? {});
+}
+
 export function isUsernameInDirectory(username: string, excludeUserId?: string): boolean {
   const target = username.trim().toLowerCase();
   if (!target) return false;

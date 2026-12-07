@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { createAdminClient, isSupabaseEnabled } from './supabaseAdapter.ts';
+import { createAdminClient, isSupabaseEnabled, isSupabaseHealthyNow } from './supabaseAdapter.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = path.join(__dirname, '..', '..', '.data');
@@ -194,7 +194,7 @@ export function isRemoteMirrorAllowed(moduleKey: string): boolean {
 function scheduleSupabaseMirror(moduleKey: string, payload: string): void {
   if (!isRemoteMirrorAllowed(moduleKey)) return;
   if (Buffer.byteLength(payload, 'utf8') > MAX_REMOTE_MIRROR_BYTES) return;
-  if (!isSupabaseEnabled()) return;
+  if (!isSupabaseEnabled() || !isSupabaseHealthyNow()) return;
   const admin = createAdminClient();
   if (!admin) return;
 
@@ -203,9 +203,12 @@ function scheduleSupabaseMirror(moduleKey: string, payload: string): void {
 
   const timer = setTimeout(() => {
     pendingSupabaseSync.delete(moduleKey);
+    if (!isSupabaseEnabled() || !isSupabaseHealthyNow()) return;
+    const latestAdmin = createAdminClient();
+    if (!latestAdmin) return;
     void (async () => {
       try {
-        await admin.from('app_settings').upsert(
+        await latestAdmin.from('app_settings').upsert(
           {
             key: `tapenaka_module_${moduleKey}`,
             value: payload,
@@ -264,7 +267,7 @@ export function writeModuleSnapshot<T>(moduleKey: string, value: T): void {
 }
 
 export async function hydrateModulesFromSupabase(): Promise<void> {
-  if (!isSupabaseEnabled()) return;
+  if (!isSupabaseEnabled() || !isSupabaseHealthyNow()) return;
   const admin = createAdminClient();
   if (!admin) return;
   try {
