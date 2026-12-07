@@ -4,16 +4,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   BarChart3,
   Bell,
   CheckCircle2,
   CreditCard,
   Database,
   Download,
+  ExternalLink,
   Flag,
   Globe,
   Layers,
   LayoutGrid,
+  Lock,
   Mail,
   Menu,
   Play,
@@ -21,6 +24,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Terminal,
   Trash2,
   Upload,
   Users,
@@ -39,6 +43,7 @@ import type {
   FilmDownloadItem,
   PlayerKey,
   PlayerTemplates,
+  RuntimeMode,
   SupabaseTestReport,
 } from '../shared/types';
 import { api, useAuth } from '../lib/client';
@@ -249,6 +254,10 @@ export function AdminPage() {
   const sbInitRef = useRef(false);
   const [healthReport, setHealthReport] = useState<ApiHealthReport | null>(null);
   const [playerEdits, setPlayerEdits] = useState<Partial<PlayerTemplates>>({});
+  const [runtimeModeInput, setRuntimeModeInput] = useState<RuntimeMode>('debug');
+  const [inspectRedirectUrlInput, setInspectRedirectUrlInput] = useState('https://www.google.com');
+  const runtimeModeInitRef = useRef(false);
+  const [checklistExpanded, setChecklistExpanded] = useState(true);
 
   useEffect(() => {
     if (settingsQuery.data?.site) {
@@ -299,6 +308,17 @@ export function AdminPage() {
     setSbEnabledInput(settingsQuery.data.supabase.enabled);
     setSbUrlInput(settingsQuery.data.supabase.url ?? '');
   }, [settingsQuery.data?.supabase]);
+
+  useEffect(() => {
+    if (!settingsQuery.data || runtimeModeInitRef.current) return;
+    runtimeModeInitRef.current = true;
+    setRuntimeModeInput(
+      settingsQuery.data.runtimeMode === 'production' ? 'production' : 'debug'
+    );
+    setInspectRedirectUrlInput(
+      settingsQuery.data.inspectRedirectUrl || 'https://www.google.com'
+    );
+  }, [settingsQuery.data]);
 
   const saveSiteConfigMutation = useMutation({
     mutationFn: (payload: {
@@ -477,6 +497,25 @@ export function AdminPage() {
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Modèle invalide'),
   });
 
+  const saveRuntimeModeMutation = useMutation({
+    mutationFn: (payload: { runtimeMode: RuntimeMode; inspectRedirectUrl: string }) =>
+      api.adminSaveRuntimeMode(payload),
+    onSuccess: (res) => {
+      setRuntimeModeInput(res.runtimeMode);
+      setInspectRedirectUrlInput(res.inspectRedirectUrl);
+      void queryClient.invalidateQueries({ queryKey: ['site-config'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-checklist'] });
+      toast.success(
+        res.runtimeMode === 'production'
+          ? 'Mode Production actif — protection anti-inspection activée'
+          : 'Mode Debug actif — inspection autorisée'
+      );
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : 'Enregistrement du mode impossible'),
+  });
+
   const deleteCommentMutation = useMutation({
     mutationFn: (commentId: string) => api.deleteComment(commentId),
     onSuccess: () => {
@@ -500,6 +539,24 @@ export function AdminPage() {
       }
     };
     reader.readAsDataURL(file);
+  }
+
+  function scrollToSectionWhenReady(sectionId: string, attempts = 0) {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (attempts < 16) {
+      window.setTimeout(() => scrollToSectionWhenReady(sectionId, attempts + 1), 60);
+    }
+  }
+
+  function navigateToChecklistItem(targetTab: AdminTab, sectionId?: string) {
+    setTab(targetTab);
+    if (sectionId) {
+      window.setTimeout(() => scrollToSectionWhenReady(sectionId, 0), 80);
+    }
   }
 
   if (loading) {
@@ -528,6 +585,9 @@ export function AdminPage() {
     'https://streamwall.behoririka.mg'
   ).replace(/\/+$/, '');
   const previewFaviconSrc = faviconUploadDataUrl || faviconUrlInput || '/favicon.ico';
+  const checklist = settingsQuery.data?.checklist;
+  const missingFields = checklist?.missingFields ?? {};
+  const activeRuntimeMode = settingsQuery.data?.runtimeMode ?? 'debug';
 
   return (
     <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 sm:py-10">
@@ -540,18 +600,41 @@ export function AdminPage() {
             Statistiques, offres & paiements (Par Carte ou Crypto), utilisateurs, notifications, configuration du site et lecteurs.
           </p>
         </div>
-        <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground">
-          <Database className="size-3.5 text-primary" />
-          <span>
-            Base :{' '}
-            <strong className="font-medium text-foreground">
-              {settingsQuery.data?.persistence?.supabaseMirror
-                ? 'SQLite WAL + Supabase'
-                : backend === 'supabase'
-                  ? 'Supabase + SQLite WAL'
-                  : 'SQLite WAL local'}
-            </strong>
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigateToChecklistItem('api', 'admin-section-runtime-mode')}
+            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeRuntimeMode === 'production'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/15'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15'
+            }`}
+          >
+            {activeRuntimeMode === 'production' ? (
+              <Lock className="size-3.5" />
+            ) : (
+              <Terminal className="size-3.5" />
+            )}
+            <span>
+              {activeRuntimeMode === 'production'
+                ? 'Mode Production (Anti-inspection)'
+                : 'Mode Debug'}
+            </span>
+          </button>
+
+          <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground">
+            <Database className="size-3.5 text-primary" />
+            <span>
+              Base :{' '}
+              <strong className="font-medium text-foreground">
+                {settingsQuery.data?.persistence?.supabaseMirror
+                  ? 'SQLite WAL + Supabase'
+                  : backend === 'supabase'
+                    ? 'Supabase + SQLite WAL'
+                    : 'SQLite WAL local'}
+              </strong>
+            </span>
+          </div>
         </div>
       </div>
 
@@ -593,6 +676,132 @@ export function AdminPage() {
           </p>
         </button>
       </div>
+
+      {/* Onboarding & Setup Notifications Banner */}
+      {checklist && (
+        <section
+          aria-label="Notifications de configuration"
+          className={`rounded-xl border p-5 space-y-4 ${
+            checklist.totalPendingCount > 0
+              ? 'border-amber-500/40 bg-amber-500/5'
+              : 'border-emerald-500/30 bg-emerald-500/5'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div
+                className={`grid size-9 shrink-0 place-items-center rounded-lg border ${
+                  checklist.totalPendingCount > 0
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                }`}
+              >
+                {checklist.totalPendingCount > 0 ? (
+                  <AlertTriangle className="size-4.5" />
+                ) : (
+                  <CheckCircle2 className="size-4.5" />
+                )}
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-base font-semibold text-foreground">
+                    {checklist.totalPendingCount > 0
+                      ? `Paramètres à configurer (${checklist.totalPendingCount} restant${
+                          checklist.totalPendingCount > 1 ? 's' : ''
+                        })`
+                      : 'Plateforme prête — Configuration complète'}
+                  </h2>
+                  {checklist.pendingRequiredCount > 0 && (
+                    <span className="rounded-full bg-red-500/20 px-2.5 py-0.5 text-[11px] font-bold text-red-300 tabular-nums">
+                      {checklist.pendingRequiredCount} requis
+                    </span>
+                  )}
+                  {checklist.pendingRecommendedCount > 0 && (
+                    <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
+                      {checklist.pendingRecommendedCount} recommandé(s)
+                    </span>
+                  )}
+                  {checklist.freeOfferActive && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                      <CheckCircle2 className="size-3" />
+                      <span>Offre Gratuit par défaut active</span>
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {checklist.totalPendingCount > 0
+                    ? 'Chaque onglet avec une bulle numérique contient des champs à remplir (APIs, TMDB, Emails, Offres ou Lecteurs).'
+                    : 'Tous les modules essentiels (APIs, Offre Gratuit, Emails et Lecteurs) sont correctement paramétrés.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                to="/setup?preview=1"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+              >
+                <ExternalLink className="size-3.5 text-primary" />
+                <span>Assistant 1er lancement</span>
+              </Link>
+              {checklist.totalPendingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setChecklistExpanded((v) => !v)}
+                  className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                >
+                  {checklistExpanded ? 'Masquer la liste' : 'Afficher la liste'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {checklist.totalPendingCount > 0 && checklistExpanded && (
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {checklist.items
+                .filter((item) => !item.completed)
+                .map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card/90 p-3.5"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                            item.severity === 'required'
+                              ? 'bg-red-500/20 text-red-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {item.severity === 'required' ? 'Requis' : 'Recommandé'}
+                        </span>
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          {TAB_TITLE_MAP[item.tab as AdminTab]?.replace('Administration · ', '') ||
+                            item.tab}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-foreground">{item.label}</p>
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        {item.description}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigateToChecklistItem(item.tab as AdminTab, item.sectionId)
+                      }
+                      className="inline-flex w-fit items-center gap-1.5 rounded-md bg-primary/15 px-2.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
+                    >
+                      <span>Configurer</span>
+                      <ArrowRight className="size-3.5" />
+                    </button>
+                  </div>
+                ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {showOnlineNowModal && (
         <div
@@ -646,34 +855,54 @@ export function AdminPage() {
             ['players', 'Lecteurs', null],
             ['comments', 'Modération', null],
           ] as const
-        ).map(([key, label, Icon]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={tab === key}
-            onClick={() => setTab(key)}
-            className={`inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-              tab === key
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {Icon && <Icon className="size-4" />}
-            <span>{label}</span>
-            {key === 'requests' && pendingRequestsCount > 0 && (
-              <span
-                className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                  tab === key
-                    ? 'bg-primary-foreground/20 text-primary-foreground'
-                    : 'bg-amber-500/20 text-amber-400'
-                }`}
-              >
-                {pendingRequestsCount}
-              </span>
-            )}
-          </button>
-        ))}
+        ).map(([key, label, Icon]) => {
+          const tabChecklistCount = checklist?.tabCounts?.[key] ?? 0;
+          const hasRequiredInTab = Boolean(
+            checklist?.items.some((i) => i.tab === key && !i.completed && i.severity === 'required')
+          );
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={`inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                tab === key
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {Icon && <Icon className="size-4" />}
+              <span>{label}</span>
+              {tabChecklistCount > 0 && (
+                <span
+                  title={`${tabChecklistCount} paramètre(s) à remplir`}
+                  className={`ml-0.5 inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                    tab === key
+                      ? 'bg-primary-foreground/25 text-primary-foreground'
+                      : hasRequiredInTab
+                        ? 'bg-red-500 text-white'
+                        : 'bg-amber-500 text-slate-950'
+                  }`}
+                >
+                  {tabChecklistCount}
+                </span>
+              )}
+              {key === 'requests' && pendingRequestsCount > 0 && (
+                <span
+                  className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                    tab === key
+                      ? 'bg-primary-foreground/20 text-primary-foreground'
+                      : 'bg-amber-500/20 text-amber-400'
+                  }`}
+                >
+                  {pendingRequestsCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {/* TAB: WEB ANALYTICS & STATISTIQUES */}
@@ -684,7 +913,7 @@ export function AdminPage() {
         {tab === 'plays' && <PlayReportPanel />}
 
         {/* TAB: OFFERS & PAYMENTS */}
-        {tab === 'offers' && <AdminBillingTab />}
+        {tab === 'offers' && <AdminBillingTab missingFields={missingFields} />}
 
         {/* TAB: DYNAMIC USERS TABLE */}
         {tab === 'users' && (
@@ -730,6 +959,7 @@ export function AdminPage() {
           <AdminEmailsTab
             smtpStatus={settingsQuery.data?.smtp}
             supabaseServiceRoleConfigured={settingsQuery.data?.supabaseServiceRoleConfigured}
+            missingFields={missingFields}
           />
         )}
 
@@ -778,8 +1008,141 @@ export function AdminPage() {
             </section>
           )}
 
+          {/* Runtime Mode (Debug vs Production) & Anti-Inspection Protection */}
+          <section
+            id="admin-section-runtime-mode"
+            className="rounded-xl border border-border bg-card p-6 space-y-5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+              <div className="flex items-start gap-3">
+                <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background text-primary">
+                  {runtimeModeInput === 'production' ? (
+                    <Lock className="size-5" />
+                  ) : (
+                    <Terminal className="size-5" />
+                  )}
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-foreground">
+                    Mode d’exécution (Debug / Production) & Protection Anti-Inspection
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    En <strong className="font-medium text-foreground">Mode Production</strong>, le clic droit, les raccourcis DevTools (F12, Ctrl+Shift+I/J/C, Ctrl+U) et l’ouverture de l’inspecteur sont bloqués sur toutes les pages et redirigent immédiatement le visiteur vers le lien personnalisé ci-dessous.
+                  </p>
+                </div>
+              </div>
+
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                  activeRuntimeMode === 'production'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                {activeRuntimeMode === 'production' ? (
+                  <Lock className="size-3.5" />
+                ) : (
+                  <Terminal className="size-3.5" />
+                )}
+                <span>
+                  {activeRuntimeMode === 'production' ? 'Production active' : 'Debug actif'}
+                </span>
+              </span>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveRuntimeModeMutation.mutate({
+                  runtimeMode: runtimeModeInput,
+                  inspectRedirectUrl: inspectRedirectUrlInput.trim(),
+                });
+              }}
+              className="space-y-4"
+            >
+              <div className="grid gap-3 md:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setRuntimeModeInput('debug')}
+                  className={`rounded-xl border p-4 text-left transition-colors ${
+                    runtimeModeInput === 'debug'
+                      ? 'border-amber-500/60 bg-amber-500/10'
+                      : 'border-border bg-background/60 hover:bg-accent/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
+                      <Terminal className="size-4 text-amber-400" />
+                      <span>Mode Debug</span>
+                    </span>
+                    {runtimeModeInput === 'debug' && (
+                      <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                        Sélectionné
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    Inspection navigateur autorisée, connexion rapide de test disponible (hors production) pour configurer votre serveur sereinement.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRuntimeModeInput('production')}
+                  className={`rounded-xl border p-4 text-left transition-colors ${
+                    runtimeModeInput === 'production'
+                      ? 'border-emerald-500/60 bg-emerald-500/10'
+                      : 'border-border bg-background/60 hover:bg-accent/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
+                      <Lock className="size-4 text-emerald-400" />
+                      <span>Mode Production (Anti-inspection)</span>
+                    </span>
+                    {runtimeModeInput === 'production' && (
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                        Sélectionné
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    Bloque l’inspection de toutes les pages du site et redirige toute tentative forcée d’ouverture des DevTools vers votre URL externe personnalisée.
+                  </p>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="min-w-64 flex-1 text-xs">
+                  <span className="mb-1.5 block font-medium text-foreground">
+                    Lien web de redirection en cas d’inspection forcée
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={inspectRedirectUrlInput}
+                    onChange={(e) => setInspectRedirectUrlInput(e.target.value)}
+                    placeholder="https://www.google.com"
+                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                  />
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={saveRuntimeModeMutation.isPending}
+                  className="rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {saveRuntimeModeMutation.isPending ? 'Enregistrement…' : 'Enregistrer le mode'}
+                </button>
+              </div>
+            </form>
+          </section>
+
           {/* Complete Supabase Configuration & API-First Resilience */}
-          <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+          <section
+            id="admin-section-supabase"
+            className="rounded-xl border border-border bg-card p-6 space-y-5"
+          >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
               <div className="flex items-start gap-3">
                 <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background text-primary">
@@ -894,13 +1257,24 @@ export function AdminPage() {
 
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                 <label className="block space-y-1.5 text-xs">
-                  <span className="block font-medium text-foreground">SUPABASE_URL</span>
+                  <span className="flex items-center justify-between gap-2 font-medium text-foreground">
+                    <span>SUPABASE_URL</span>
+                    {missingFields.supabase && !sbUrlInput.trim() && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                        À remplir
+                      </span>
+                    )}
+                  </span>
                   <input
                     type="url"
                     value={sbUrlInput}
                     onChange={(e) => setSbUrlInput(e.target.value)}
                     placeholder="https://votre-projet.supabase.co"
-                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                    className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none ${
+                      missingFields.supabase && !sbUrlInput.trim()
+                        ? 'border-amber-500/70 bg-amber-500/5'
+                        : 'border-input bg-background'
+                    }`}
                   />
                 </label>
 
@@ -909,7 +1283,7 @@ export function AdminPage() {
                     <label className="font-medium text-foreground">
                       SUPABASE_ANON_KEY / Publishable
                     </label>
-                    {settingsQuery.data?.supabase?.anonKeyConfigured && (
+                    {settingsQuery.data?.supabase?.anonKeyConfigured ? (
                       <button
                         type="button"
                         onClick={() =>
@@ -919,6 +1293,12 @@ export function AdminPage() {
                       >
                         Effacer override
                       </button>
+                    ) : (
+                      missingFields.supabase && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                          À remplir
+                        </span>
+                      )
                     )}
                   </div>
                   <input
@@ -931,7 +1311,11 @@ export function AdminPage() {
                         ? `Configurée (${settingsQuery.data.supabase.anonKeyMask})`
                         : 'eyJ... ou sb_publishable_...'
                     }
-                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                    className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none ${
+                      missingFields.supabase && !settingsQuery.data?.supabase?.anonKeyConfigured
+                        ? 'border-amber-500/70 bg-amber-500/5'
+                        : 'border-input bg-background'
+                    }`}
                   />
                 </div>
 
@@ -1158,10 +1542,17 @@ export function AdminPage() {
             </form>
           </section>
 
-          <section className="rounded-xl border border-border bg-card p-6">
-            <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
-              Domaine source de l’API
-            </h2>
+          <section id="admin-section-origin" className="rounded-xl border border-border bg-card p-6">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <h2 className="font-display text-xl font-semibold text-foreground">
+                Domaine source de l’API
+              </h2>
+              {missingFields.origin && (
+                <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                  À remplir
+                </span>
+              )}
+            </div>
             <p className="mb-4 text-sm text-muted-foreground">
               Domaine interrogé côté serveur pour le catalogue, les fiches détails et le proxy vidéo. En cas d’erreur 522 distante, le cache de secours prend automatiquement le relais.
             </p>
@@ -1177,8 +1568,12 @@ export function AdminPage() {
                 required
                 value={originInput}
                 onChange={(e) => setOriginInput(e.target.value)}
-                placeholder="https://streamwall.behoririka.mg"
-                className="min-w-64 flex-1 rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                placeholder="https://votre-domaine-api.com"
+                className={`min-w-64 flex-1 rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                  missingFields.origin
+                    ? 'border-amber-500/70 bg-amber-500/5'
+                    : 'border-input bg-background'
+                }`}
               />
               <button
                 type="submit"
@@ -1206,7 +1601,10 @@ export function AdminPage() {
             </form>
           </section>
 
-          <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+          <section
+            id="admin-section-core-apis"
+            className="rounded-xl border border-border bg-card p-6 space-y-5"
+          >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
@@ -1257,6 +1655,11 @@ export function AdminPage() {
                     <label className="font-medium text-foreground">
                       API Catalogue — Tous mes films, séries & animés
                     </label>
+                    {missingFields.catalogueApiUrl && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                        À remplir
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => setCatalogueApiUrlInput('/api/korotoko.php')}
@@ -1270,7 +1673,11 @@ export function AdminPage() {
                     value={catalogueApiUrlInput}
                     onChange={(e) => setCatalogueApiUrlInput(e.target.value)}
                     placeholder="/api/korotoko.php ou https://..."
-                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                    className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                      missingFields.catalogueApiUrl
+                        ? 'border-amber-500/70 bg-amber-500/5'
+                        : 'border-input bg-background'
+                    }`}
                   />
                   <p className="truncate font-mono text-[11px] text-muted-foreground">
                     Endpoint actif :{' '}
@@ -1289,6 +1696,11 @@ export function AdminPage() {
                     <label className="font-medium text-foreground">
                       API Fiche Détail (Film / Série / Animé)
                     </label>
+                    {missingFields.detailApiUrl && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                        À remplir
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => setDetailApiUrlInput('/details_api.php')}
@@ -1302,7 +1714,11 @@ export function AdminPage() {
                     value={detailApiUrlInput}
                     onChange={(e) => setDetailApiUrlInput(e.target.value)}
                     placeholder="/details_api.php ou https://..."
-                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                    className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                      missingFields.detailApiUrl
+                        ? 'border-amber-500/70 bg-amber-500/5'
+                        : 'border-input bg-background'
+                    }`}
                   />
                   <p className="truncate font-mono text-[11px] text-muted-foreground">
                     Endpoint actif :{' '}
@@ -1321,6 +1737,11 @@ export function AdminPage() {
                     <label className="font-medium text-foreground">
                       API Hero Slider (Carrousel À la une)
                     </label>
+                    {missingFields.sliderApiUrl && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                        À remplir
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSliderApiUrlInput('/api/api_slider.php')}
@@ -1334,7 +1755,11 @@ export function AdminPage() {
                     value={sliderApiUrlInput}
                     onChange={(e) => setSliderApiUrlInput(e.target.value)}
                     placeholder="/api/api_slider.php ou https://..."
-                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                    className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                      missingFields.sliderApiUrl
+                        ? 'border-amber-500/70 bg-amber-500/5'
+                        : 'border-input bg-background'
+                    }`}
                   />
                   <p className="truncate font-mono text-[11px] text-muted-foreground">
                     Endpoint actif :{' '}
@@ -1379,10 +1804,17 @@ export function AdminPage() {
             </form>
           </section>
 
-          <section className="rounded-xl border border-border bg-card p-6">
-            <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
-              Embed provider
-            </h2>
+          <section id="admin-section-embed" className="rounded-xl border border-border bg-card p-6">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <h2 className="font-display text-xl font-semibold text-foreground">
+                Embed provider
+              </h2>
+              {missingFields.embedProvider && (
+                <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                  À remplir
+                </span>
+              )}
+            </div>
             <p className="mb-4 text-sm text-muted-foreground">
               Domaine de base utilisé pour charger les lecteurs embed. Les endpoints comme{' '}
               <code className="font-mono text-primary">/tvs/658/1/1</code> (séries) et{' '}
@@ -1400,8 +1832,12 @@ export function AdminPage() {
                 required
                 value={embedProviderInput}
                 onChange={(e) => setEmbedProviderInput(e.target.value)}
-                placeholder="https://streamwall.behoririka.mg/"
-                className="min-w-64 flex-1 rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                placeholder="https://votre-embed-provider.com/"
+                className={`min-w-64 flex-1 rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                  missingFields.embedProvider
+                    ? 'border-amber-500/70 bg-amber-500/5'
+                    : 'border-input bg-background'
+                }`}
               />
               <button
                 type="submit"
@@ -1416,10 +1852,17 @@ export function AdminPage() {
             </p>
           </section>
 
-          <section className="rounded-xl border border-border bg-card p-6">
-            <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
-              Clé API TheMovieDB (TMDB)
-            </h2>
+          <section id="admin-section-tmdb" className="rounded-xl border border-border bg-card p-6">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <h2 className="font-display text-xl font-semibold text-foreground">
+                Clé API TheMovieDB (TMDB)
+              </h2>
+              {missingFields.tmdbApiKey && (
+                <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                  À remplir
+                </span>
+              )}
+            </div>
             <p className="mb-4 text-sm text-muted-foreground">
               Utilisée côté serveur pour récupérer automatiquement la note TMDB, les saisons, les photos, les titres et descriptions des épisodes.
             </p>
@@ -1434,8 +1877,12 @@ export function AdminPage() {
                 type="text"
                 value={tmdbKeyInput}
                 onChange={(e) => setTmdbKeyInput(e.target.value)}
-                placeholder="cba03e8974108acd7a3b1442dccc6712"
-                className="min-w-64 flex-1 rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                placeholder="Votre clé API TMDB v3"
+                className={`min-w-64 flex-1 rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                  missingFields.tmdbApiKey
+                    ? 'border-amber-500/70 bg-amber-500/5'
+                    : 'border-input bg-background'
+                }`}
               />
               <button
                 type="submit"
@@ -1447,7 +1894,7 @@ export function AdminPage() {
             </form>
           </section>
 
-          <section className="rounded-xl border border-border bg-card p-6">
+          <section id="admin-section-film-download" className="rounded-xl border border-border bg-card p-6">
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="mb-1 flex items-center gap-2 font-display text-xl font-semibold text-foreground">
@@ -1491,15 +1938,26 @@ export function AdminPage() {
               className="space-y-4"
             >
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                  URL de l’API (POST JSON {'{ film_id }'})
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    URL de l’API (POST JSON {'{ film_id }'})
+                  </label>
+                  {missingFields.filmDownloadUrl && (
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                      À remplir
+                    </span>
+                  )}
+                </div>
                 <input
                   type="url"
                   value={filmDlUrlInput}
                   onChange={(e) => setFilmDlUrlInput(e.target.value)}
-                  placeholder="https://streamwall.behoririka.mg/api/api_f.php"
-                  className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                  placeholder="https://votre-domaine.com/api/api_f.php"
+                  className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                    missingFields.filmDownloadUrl
+                      ? 'border-amber-500/70 bg-amber-500/5'
+                      : 'border-input bg-background'
+                  }`}
                 />
               </div>
 
@@ -1508,22 +1966,29 @@ export function AdminPage() {
                   <label className="text-xs font-medium text-muted-foreground">
                     Clé API Bearer (laisser vide pour conserver la clé enregistrée)
                   </label>
-                  {settingsQuery.data?.filmDownload?.apiKeyConfigured && (
-                    <button
-                      type="button"
-                      disabled={saveFilmDownloadMutation.isPending}
-                      onClick={() =>
-                        saveFilmDownloadMutation.mutate({
-                          apiUrl: filmDlUrlInput.trim(),
-                          clearApiKey: true,
-                          message: filmDlMessageInput.trim(),
-                        })
-                      }
-                      className="text-xs font-medium text-destructive hover:underline disabled:opacity-50"
-                    >
-                      Supprimer la clé enregistrée
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {missingFields.filmDownloadKey && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                        À remplir
+                      </span>
+                    )}
+                    {settingsQuery.data?.filmDownload?.apiKeyConfigured && (
+                      <button
+                        type="button"
+                        disabled={saveFilmDownloadMutation.isPending}
+                        onClick={() =>
+                          saveFilmDownloadMutation.mutate({
+                            apiUrl: filmDlUrlInput.trim(),
+                            clearApiKey: true,
+                            message: filmDlMessageInput.trim(),
+                          })
+                        }
+                        className="text-xs font-medium text-destructive hover:underline disabled:opacity-50"
+                      >
+                        Supprimer la clé enregistrée
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <input
                   type="password"
@@ -1535,7 +2000,11 @@ export function AdminPage() {
                       ? `Clé active : ${settingsQuery.data.filmDownload.apiKeyMask}`
                       : 'Saisir le token Bearer de token.php'
                   }
-                  className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                  className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                    missingFields.filmDownloadKey
+                      ? 'border-amber-500/70 bg-amber-500/5'
+                      : 'border-input bg-background'
+                  }`}
                 />
               </div>
 
@@ -1705,7 +2174,7 @@ export function AdminPage() {
 
       {/* TAB: GUEST PLAYER TEMPLATES */}
       {tab === 'players' && mergedPlayers && (
-        <section className="rounded-xl border border-border bg-card p-6">
+        <section id="admin-players-form" className="rounded-xl border border-border bg-card p-6">
           <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
             Lecteur par défaut (Visiteurs invités)
           </h2>
@@ -1736,6 +2205,7 @@ export function AdminPage() {
           >
             {PLAYER_FIELDS.map((field) => {
               const val = mergedPlayers[field.key];
+              const isMissing = !val.trim();
               const sample = fillTemplate(val, { id: '24044', tmdb: '1541560', s: 1, e: 2 });
               const previewText = !sample
                 ? 'Modèle invalide'
@@ -1744,14 +2214,25 @@ export function AdminPage() {
                   : `Aperçu Embed : ${embedBase}/${sample}`;
               return (
                 <label key={field.key} className="block text-sm">
-                  <span className="mb-1.5 block font-medium text-foreground">{field.label}</span>
+                  <span className="mb-1.5 flex items-center justify-between gap-2 font-medium text-foreground">
+                    <span>{field.label}</span>
+                    {isMissing && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                        À remplir
+                      </span>
+                    )}
+                  </span>
                   <input
                     value={val}
                     onChange={(e) =>
                       setPlayerEdits((prev) => ({ ...prev, [field.key]: e.target.value }))
                     }
                     placeholder={field.hint}
-                    className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                    className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                      isMissing
+                        ? 'border-amber-500/70 bg-amber-500/5'
+                        : 'border-input bg-background'
+                    }`}
                   />
                   <span className="mt-1 block truncate font-mono text-xs text-muted-foreground">
                     {previewText}

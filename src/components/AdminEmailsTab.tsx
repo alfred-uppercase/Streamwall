@@ -189,9 +189,11 @@ function buildEmailPreviewHtml(
 export function AdminEmailsTab({
   smtpStatus,
   supabaseServiceRoleConfigured,
+  missingFields,
 }: {
   smtpStatus: AdminSmtpStatus | undefined;
   supabaseServiceRoleConfigured?: boolean;
+  missingFields?: Record<string, boolean>;
 }) {
   const { user: currentUser, backend } = useAuth();
   const { siteName } = useSiteConfig();
@@ -473,7 +475,7 @@ export function AdminEmailsTab({
 
       {/* SUBTAB 1: GATEWAY */}
       {subTab === 'gateway' && mergedSmtp && (
-        <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+        <section id="admin-email-gateway" className="rounded-xl border border-border bg-card p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
             <div className="flex items-center gap-3">
               <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background text-primary">
@@ -606,12 +608,23 @@ export function AdminEmailsTab({
               <>
                 <div className="grid gap-4 sm:grid-cols-3">
                   <label className="block text-xs sm:col-span-2">
-                    <span className="mb-1 block font-medium text-foreground">Serveur SMTP (Host)</span>
+                    <span className="mb-1 flex items-center justify-between gap-2 font-medium text-foreground">
+                      <span>Serveur SMTP (Host)</span>
+                      {(missingFields?.smtpGateway || !mergedSmtp.host?.trim()) && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                          À remplir
+                        </span>
+                      )}
+                    </span>
                     <input
                       value={mergedSmtp.host}
                       onChange={(e) => setSmtpEdit((prev) => ({ ...prev, host: e.target.value }))}
                       placeholder="smtp-relay.brevo.com ou smtp.gmail.com"
-                      className="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                      className={`w-full rounded-lg border px-3 py-2 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                        missingFields?.smtpGateway || !mergedSmtp.host?.trim()
+                          ? 'border-amber-500/70 bg-amber-500/5'
+                          : 'border-input bg-background'
+                      }`}
                     />
                   </label>
 
@@ -695,10 +708,16 @@ export function AdminEmailsTab({
                 <label className="block text-xs">
                   <span className="mb-1 flex items-center justify-between gap-2 font-medium text-foreground">
                     <span>Clé API Resend</span>
-                    {smtpStatus?.resendApiKeyMask && (
+                    {smtpStatus?.resendApiKeyMask ? (
                       <span className="font-mono text-[11px] text-emerald-400">
                         Actuelle : {smtpStatus.resendApiKeyMask}
                       </span>
+                    ) : (
+                      missingFields?.smtpGateway && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                          À remplir
+                        </span>
+                      )
                     )}
                   </span>
                   <div className="flex items-center gap-2">
@@ -717,7 +736,11 @@ export function AdminEmailsTab({
                           ? 'Laisser vide pour conserver la clé Resend actuelle'
                           : 're_xxxxxxxxxxxxxxxxxxxxxxxxx'
                       }
-                      className="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                      className={`w-full rounded-lg border px-3 py-2 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                        !smtpStatus?.resendApiKeyConfigured && missingFields?.smtpGateway
+                          ? 'border-amber-500/70 bg-amber-500/5'
+                          : 'border-input bg-background'
+                      }`}
                     />
                     <button
                       type="button"
@@ -740,10 +763,16 @@ export function AdminEmailsTab({
                 <label className="block text-xs">
                   <span className="mb-1 flex items-center justify-between gap-2 font-medium text-foreground">
                     <span>Clé API Brevo (v3)</span>
-                    {smtpStatus?.brevoApiKeyMask && (
+                    {smtpStatus?.brevoApiKeyMask ? (
                       <span className="font-mono text-[11px] text-emerald-400">
                         Actuelle : {smtpStatus.brevoApiKeyMask}
                       </span>
+                    ) : (
+                      missingFields?.smtpGateway && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                          À remplir
+                        </span>
+                      )
                     )}
                   </span>
                   <div className="flex items-center gap-2">
@@ -762,7 +791,11 @@ export function AdminEmailsTab({
                           ? 'Laisser vide pour conserver la clé Brevo actuelle'
                           : 'xkeysib-xxxxxxxxxxxxxxxxxxxxxxxxx'
                       }
-                      className="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                      className={`w-full rounded-lg border px-3 py-2 font-mono text-sm text-foreground focus:border-primary focus:outline-none ${
+                        !smtpStatus?.brevoApiKeyConfigured && missingFields?.smtpGateway
+                          ? 'border-amber-500/70 bg-amber-500/5'
+                          : 'border-input bg-background'
+                      }`}
                     />
                     <button
                       type="button"
@@ -794,7 +827,14 @@ export function AdminEmailsTab({
               </label>
 
               <label className="block text-xs">
-                <span className="mb-1 block font-medium text-foreground">Email d’expéditeur</span>
+                <span className="mb-1 flex items-center justify-between gap-2 font-medium text-foreground">
+                  <span>Email d’expéditeur</span>
+                  {(missingFields?.smtpFromEmail || !mergedSmtp.fromEmail?.trim()) && (
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                      À remplir
+                    </span>
+                  )}
+                </span>
                 <input
                   type="email"
                   required={mergedSmtp.enabled}
@@ -803,7 +843,11 @@ export function AdminEmailsTab({
                     setSmtpEdit((prev) => ({ ...prev, fromEmail: e.target.value }))
                   }
                   placeholder="noreply@votredomaine.com"
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+                  className={`w-full rounded-lg border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none ${
+                    missingFields?.smtpFromEmail || !mergedSmtp.fromEmail?.trim()
+                      ? 'border-amber-500/70 bg-amber-500/5'
+                      : 'border-input bg-background'
+                  }`}
                 />
               </label>
             </div>

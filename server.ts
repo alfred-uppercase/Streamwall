@@ -20,6 +20,8 @@ import {
 } from './src/shared/types.ts';
 import type {
   AdminNotificationTarget,
+  AdminSetupChecklist,
+  AdminSetupChecklistItem,
   CatalogueFilters,
   CataloguePage,
   CastMember,
@@ -41,6 +43,7 @@ import type {
   PlayerKey,
   PlayerTemplates,
   RankingEntry,
+  RuntimeMode,
   SiteConfig,
   Slide,
   UserProfile,
@@ -156,6 +159,7 @@ import {
   createManualOrder,
   deletePlan,
   deletePromoCode,
+  ensureDefaultFreePlanActive,
   ensureExpiryWarningNotification,
   getAdminPaymentSecretsStatus,
   getAllPlanTemplates,
@@ -400,6 +404,11 @@ interface StoredRating {
 }
 
 interface DatabaseShape {
+  setup?: {
+    completed: boolean;
+    completedAt?: string;
+    authMode?: 'local' | 'supabase';
+  };
   settings: {
     api_origin: string;
     catalogue_api_url?: string;
@@ -416,6 +425,8 @@ interface DatabaseShape {
     film_download_message?: string;
     site_name?: string;
     favicon_url?: string;
+    runtime_mode?: RuntimeMode;
+    inspect_redirect_url?: string;
     players: PlayerTemplates;
     supabase?: {
       enabled?: boolean;
@@ -438,7 +449,30 @@ interface DatabaseShape {
 }
 
 function hashPassword(pw: string): string {
-  return crypto.createHash('sha256').update(`tapenaka_salt_${pw}`).digest('hex');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(pw, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPasswordHash(pw: string, storedHash: string): boolean {
+  if (!storedHash) return false;
+  if (storedHash.startsWith('scrypt:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, hex] = parts;
+    if (!salt || !hex) return false;
+    try {
+      const derived = crypto.scryptSync(pw, salt, 64);
+      const target = Buffer.from(hex, 'hex');
+      return derived.length === target.length && crypto.timingSafeEqual(derived, target);
+    } catch {
+      return false;
+    }
+  }
+  const legacy = crypto.createHash('sha256').update(`tapenaka_salt_${pw}`).digest('hex');
+  const legacyBuf = Buffer.from(legacy, 'utf8');
+  const storedBuf = Buffer.from(storedHash, 'utf8');
+  return legacyBuf.length === storedBuf.length && crypto.timingSafeEqual(legacyBuf, storedBuf);
 }
 
 const DATA_DIR = path.join(__dirname, '.data');
@@ -1022,17 +1056,87 @@ function createSeedDb(): DatabaseShape {
       { userId: mamisoaId, itemKey: 'film:24044', score: 4, updatedAt: iso(-4 * 3_600_000) },
       { userId: tahinaId, itemKey: 'serie:9650', score: 5, updatedAt: iso(-12 * 3_600_000) },
     ],
+    setup: {
+      completed: true,
+      completedAt: iso(-14 * 86_400_000),
+      authMode: 'local',
+    },
   };
+}
+
+function createFreshInstallDb(): DatabaseShape {
+  const envOrigin = (process.env.STREAMWALL_API_ORIGIN || '').trim().replace(/\/+$/, '');
+  const envTmdb = (process.env.TMDB_API_KEY || '').trim();
+  return {
+    setup: {
+      completed: false,
+    },
+    settings: {
+      api_origin: envOrigin,
+      catalogue_api_url: DEFAULT_CATALOGUE_API_URL,
+      slider_api_url: DEFAULT_SLIDER_API_URL,
+      detail_api_url: DEFAULT_DETAIL_API_URL,
+      embed_provider: envOrigin,
+      tmdb_api_key: envTmdb,
+      pinoy_api_url: DEFAULT_PINOY_API_URL,
+      pinoy_media_base_url: DEFAULT_PINOY_MEDIA_BASE_URL,
+      pinoy_player_template: DEFAULT_PINOY_PLAYER_TEMPLATE,
+      pinoy_download_message: DEFAULT_PINOY_DOWNLOAD_MESSAGE,
+      film_download_api_url: (process.env.FILM_DOWNLOAD_API_URL || '').trim(),
+      film_download_api_key: '',
+      film_download_message: ENV_FILM_DOWNLOAD_MESSAGE,
+      site_name: 'StreamWall',
+      favicon_url: '/favicon.ico',
+      runtime_mode: 'debug',
+      inspect_redirect_url: 'https://www.google.com',
+      players: { ...DEFAULT_PLAYERS },
+      supabase: {
+        enabled: false,
+        url: '',
+        anonKey: '',
+        serviceRoleKey: '',
+      },
+    },
+    users: [],
+    sessions: [],
+    resetTokens: [],
+    favorites: {},
+    watchEvents: [],
+    watchProgress: {},
+    comments: [],
+    friendships: [],
+    presence: {},
+    ratings: [],
+  };
+}
+
+function isTestHarnessProcess(): boolean {
+  return process.env.TAPENAKA_DISABLE_AUTOSTART === '1' || process.env.NODE_ENV === 'test';
 }
 
 function loadDb(): DatabaseShape {
   const parsed = readModuleSnapshot<DatabaseShape>('store', DB_FILE);
   if (parsed && Array.isArray(parsed.users) && parsed.settings) {
+    if (!parsed.setup) {
+      const hasExistingAccountOrSb =
+        parsed.users.some((u) => u.role === 'admin') || Boolean(parsed.settings.supabase?.enabled);
+      parsed.setup = {
+        completed: hasExistingAccountOrSb,
+        completedAt: hasExistingAccountOrSb ? new Date().toISOString() : undefined,
+        authMode: parsed.settings.supabase?.enabled ? 'supabase' : 'local',
+      };
+      saveDb(parsed);
+    }
+    ensureDefaultFreePlanActive();
     return parsed;
   }
-  const seeded = createSeedDb();
-  saveDb(seeded);
-  return seeded;
+  const initial =
+    process.env.TAPENAKA_FRESH_INSTALL === '1' || !isTestHarnessProcess()
+      ? createFreshInstallDb()
+      : createSeedDb();
+  ensureDefaultFreePlanActive();
+  saveDb(initial);
+  return initial;
 }
 
 function saveDb(state: DatabaseShape): void {
@@ -1162,7 +1266,9 @@ function coalesceUpstream<T>(key: string, fn: () => Promise<T>): Promise<T> {
 
 // API-First configuration readers: strictly read from SQLite WAL in 0ms without blocking on Supabase health
 async function getOrigin(): Promise<string> {
-  return (db.settings.api_origin || DEFAULT_ORIGIN).replace(/\/+$/, '');
+  const raw =
+    db.settings.api_origin !== undefined ? db.settings.api_origin : DEFAULT_ORIGIN;
+  return String(raw || '').trim().replace(/\/+$/, '');
 }
 
 async function getCatalogueApiUrl(): Promise<string> {
@@ -1205,8 +1311,10 @@ function validateCoreEndpointUrl(
 function resolveCoreEndpointUrl(endpoint: string, origin: string, fallbackPath: string): string {
   const clean = endpoint.trim() || fallbackPath;
   if (/^https?:\/\//i.test(clean)) return clean;
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+  if (!cleanOrigin) return '';
   const rel = clean.startsWith('/') ? clean : `/${clean}`;
-  return `${origin.replace(/\/+$/, '')}${rel}`;
+  return `${cleanOrigin}${rel}`;
 }
 
 function buildCoreEndpointWithParams(
@@ -1216,6 +1324,7 @@ function buildCoreEndpointWithParams(
   params: URLSearchParams
 ): string {
   const resolved = resolveCoreEndpointUrl(baseEndpoint, origin, fallbackPath);
+  if (!resolved) return '';
   try {
     const parsed = new URL(resolved);
     for (const [k, v] of params.entries()) {
@@ -1229,11 +1338,11 @@ function buildCoreEndpointWithParams(
 }
 
 async function getEmbedProvider(): Promise<string> {
-  return (
-    db.settings.embed_provider ||
-    db.settings.api_origin ||
-    DEFAULT_ORIGIN
-  ).replace(/\/+$/, '');
+  const raw =
+    db.settings.embed_provider !== undefined
+      ? db.settings.embed_provider || db.settings.api_origin || ''
+      : db.settings.api_origin || DEFAULT_ORIGIN;
+  return String(raw || '').trim().replace(/\/+$/, '');
 }
 
 function resolveAppOrigin(req: express.Request): string {
@@ -1271,7 +1380,11 @@ function dedupTop6History(events: WatchEventRecord[]): WatchEventRecord[] {
 }
 
 async function getTmdbApiKey(): Promise<string> {
-  return (db.settings.tmdb_api_key || DEFAULT_TMDB_API_KEY).trim();
+  const raw =
+    db.settings.tmdb_api_key !== undefined
+      ? db.settings.tmdb_api_key
+      : DEFAULT_TMDB_API_KEY;
+  return String(raw || '').trim();
 }
 
 async function getPinoyApiUrl(): Promise<string> {
@@ -1340,10 +1453,60 @@ async function getPlayerTemplates(): Promise<PlayerTemplates> {
   return db.settings.players;
 }
 
+const DEFAULT_INSPECT_REDIRECT_URL = 'https://www.google.com';
+
 const DEFAULT_SITE_CONFIG: SiteConfig = {
   siteName: 'StreamWall',
   faviconUrl: '/favicon.ico',
 };
+
+function isSetupCompleted(): boolean {
+  return Boolean(db.setup?.completed);
+}
+
+function getRuntimeMode(): RuntimeMode {
+  return db.settings.runtime_mode === 'production' ? 'production' : 'debug';
+}
+
+function validateInspectRedirectUrl(
+  rawUrl: unknown
+): { ok: true; url: string } | { ok: false; error: string } {
+  const stripped =
+    typeof rawUrl === 'string' ? rawUrl.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
+  if (!stripped) {
+    return { ok: true, url: DEFAULT_INSPECT_REDIRECT_URL };
+  }
+  if (stripped.length > 500 || /\s/.test(stripped)) {
+    return { ok: false, error: 'URL de redirection invalide.' };
+  }
+  const candidate = /^https?:\/\//i.test(stripped) ? stripped : `https://${stripped}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return {
+        ok: false,
+        error: 'Seuls les liens http:// ou https:// sont autorisés pour la redirection.',
+      };
+    }
+    if (!parsed.hostname || !parsed.hostname.includes('.')) {
+      return {
+        ok: false,
+        error: 'Indiquez un nom de domaine valide (ex. https://www.google.com).',
+      };
+    }
+    return { ok: true, url: parsed.toString() };
+  } catch {
+    return {
+      ok: false,
+      error: 'URL de redirection invalide (ex. https://www.google.com).',
+    };
+  }
+}
+
+function getInspectRedirectUrl(): string {
+  const check = validateInspectRedirectUrl(db.settings.inspect_redirect_url);
+  return check.ok ? check.url : DEFAULT_INSPECT_REDIRECT_URL;
+}
 
 async function getSiteConfig(): Promise<SiteConfig> {
   const guestPlayerNotice = getGuestPlayerNotice();
@@ -1351,6 +1514,198 @@ async function getSiteConfig(): Promise<SiteConfig> {
     siteName: (db.settings.site_name || DEFAULT_SITE_CONFIG.siteName).trim() || DEFAULT_SITE_CONFIG.siteName,
     faviconUrl: (db.settings.favicon_url || DEFAULT_SITE_CONFIG.faviconUrl).trim() || DEFAULT_SITE_CONFIG.faviconUrl,
     guestPlayerNotice,
+    setupRequired: !isSetupCompleted(),
+    runtimeMode: getRuntimeMode(),
+    inspectRedirectUrl: getInspectRedirectUrl(),
+  };
+}
+
+function computeAdminSetupChecklist(): AdminSetupChecklist {
+  const originVal = (db.settings.api_origin !== undefined ? db.settings.api_origin : DEFAULT_ORIGIN).trim();
+  const catVal = (db.settings.catalogue_api_url ?? DEFAULT_CATALOGUE_API_URL).trim();
+  const detailVal = (db.settings.detail_api_url ?? DEFAULT_DETAIL_API_URL).trim();
+  const sliderVal = (db.settings.slider_api_url ?? DEFAULT_SLIDER_API_URL).trim();
+  const embedVal = (
+    db.settings.embed_provider !== undefined
+      ? db.settings.embed_provider
+      : db.settings.api_origin || DEFAULT_ORIGIN
+  ).trim();
+  const tmdbVal = (
+    db.settings.tmdb_api_key !== undefined ? db.settings.tmdb_api_key : DEFAULT_TMDB_API_KEY
+  ).trim();
+  const filmDlUrl = String(
+    db.settings.film_download_api_url !== undefined
+      ? db.settings.film_download_api_url
+      : ENV_FILM_DOWNLOAD_API_URL
+  ).trim();
+  const filmDlKey = getFilmDownloadApiKey();
+  const sbSummary = getRuntimeSupabaseSummary();
+  const smtpStatus = getAdminSmtpStatus();
+  const smtpReady = isSmtpReady();
+  const plans = listPlans();
+  const freeOfferActive = plans.some((p) => p.tier === 'free' && p.active);
+  const billingCfg = getBillingConfig();
+  const billingSecrets = getAdminPaymentSecretsStatus();
+  const hasProPlan = plans.some((p) => p.tier === 'pro' && p.active);
+  const paymentConfigured =
+    billingCfg.manualPaymentEnabled ||
+    (billingCfg.cryptoGateEnabled && billingSecrets.apiKeyConfigured);
+  const guestFilmPlayer = (db.settings.players?.player_guest_film || '').trim();
+  const guestSeriePlayer = (db.settings.players?.player_guest_serie || '').trim();
+  const homeSectionsEnabled = listHomeSections(true).some((s) => s.enabled);
+
+  const items: AdminSetupChecklistItem[] = [
+    {
+      id: 'api_origin',
+      tab: 'api',
+      sectionId: 'admin-section-origin',
+      fieldKey: 'origin',
+      label: 'Domaine source de l’API (api_origin)',
+      description: 'URL racine de votre serveur PHP pour le catalogue, les fiches et le slider.',
+      severity: 'required',
+      completed: Boolean(originVal),
+    },
+    {
+      id: 'core_apis',
+      tab: 'api',
+      sectionId: 'admin-section-core-apis',
+      fieldKey: 'coreApis',
+      label: 'Endpoints Catalogue, Détails & Hero Slider',
+      description: 'Chemins ou URLs complètes (/api/korotoko.php, /details_api.php, /api/api_slider.php).',
+      severity: 'required',
+      completed: Boolean(catVal && detailVal && sliderVal),
+    },
+    {
+      id: 'embed_provider',
+      tab: 'api',
+      sectionId: 'admin-section-embed',
+      fieldKey: 'embedProvider',
+      label: 'Domaine Embed Provider (Lecteurs)',
+      description: 'Domaine de base utilisé pour charger les lecteurs /film/{id} et /tvs/{id}/{s}/{e}.',
+      severity: 'required',
+      completed: Boolean(embedVal),
+    },
+    {
+      id: 'tmdb_api_key',
+      tab: 'api',
+      sectionId: 'admin-section-tmdb',
+      fieldKey: 'tmdbApiKey',
+      label: 'Clé API TheMovieDB (TMDB)',
+      description: 'Indispensable pour les affiches, notes, pays de production, casting et épisodes.',
+      severity: 'required',
+      completed: Boolean(tmdbVal),
+    },
+    {
+      id: 'film_download',
+      tab: 'api',
+      sectionId: 'admin-section-film-download',
+      fieldKey: 'filmDownloadKey',
+      label: 'API Téléchargement Films/Épisodes & Clé Bearer',
+      description: 'Renseignez l’URL api_f.php et le token Bearer si vous proposez le téléchargement direct.',
+      severity: 'recommended',
+      completed: Boolean(filmDlUrl && filmDlKey),
+    },
+    {
+      id: 'supabase_keys',
+      tab: 'api',
+      sectionId: 'admin-section-supabase',
+      fieldKey: 'supabase',
+      label: 'Clés Supabase complètes',
+      description: sbSummary.enabled
+        ? 'Vérifiez SUPABASE_URL, SUPABASE_ANON_KEY et SUPABASE_SERVICE_ROLE_KEY.'
+        : 'Mode autonome SQLite actif (Supabase désactivé).',
+      severity: sbSummary.enabled ? 'required' : 'recommended',
+      completed: !sbSummary.enabled || Boolean(sbSummary.url && sbSummary.anonKeyConfigured),
+    },
+    {
+      id: 'emails_gateway',
+      tab: 'emails',
+      sectionId: 'admin-email-gateway',
+      fieldKey: 'smtpGateway',
+      label: 'Passerelle Email (SMTP / Resend / Brevo)',
+      description:
+        'Configurez et activez l’envoi d’emails (codes de vérification à 6 chiffres, bienvenue, reset mot de passe).',
+      severity: 'required',
+      completed: smtpReady && Boolean(smtpStatus.fromEmail?.trim()),
+    },
+    {
+      id: 'free_offer_default',
+      tab: 'offers',
+      sectionId: 'admin-offers-plans',
+      fieldKey: 'freeOffer',
+      label: 'Offre Gratuit par défaut active',
+      description: 'Permet aux visiteurs/membres inscrits d’utiliser immédiatement l’offre gratuite.',
+      severity: 'required',
+      completed: freeOfferActive,
+    },
+    {
+      id: 'payment_gateway',
+      tab: 'offers',
+      sectionId: 'admin-offers-payments',
+      fieldKey: 'paymentGateway',
+      label: 'Passerelle de paiement (Carte/Crypto ou Manuel)',
+      description: 'Configurez votre clé CryptoGate ou vos instructions Mobile Money/Virement pour les offres Pro.',
+      severity: hasProPlan ? 'recommended' : 'recommended',
+      completed: paymentConfigured,
+    },
+    {
+      id: 'guest_players',
+      tab: 'players',
+      sectionId: 'admin-players-form',
+      fieldKey: 'guestPlayers',
+      label: 'Lecteurs par défaut (Visiteurs invités)',
+      description: 'Modèles /film/{id} et /tvs/{id}/{s}/{e} pour les visiteurs non connectés.',
+      severity: 'required',
+      completed: Boolean(guestFilmPlayer && guestSeriePlayer),
+    },
+    {
+      id: 'home_sections',
+      tab: 'homeSections',
+      fieldKey: 'homeSections',
+      label: 'Sections dynamiques de l’accueil',
+      description: 'Au moins une section d’accueil (ex. Dernières séries ou Last Manga) active.',
+      severity: 'recommended',
+      completed: homeSectionsEnabled,
+    },
+  ];
+
+  const tabCounts: Record<string, number> = {};
+  let pendingRequiredCount = 0;
+  let pendingRecommendedCount = 0;
+  for (const item of items) {
+    if (!item.completed) {
+      tabCounts[item.tab] = (tabCounts[item.tab] ?? 0) + 1;
+      if (item.severity === 'required') pendingRequiredCount += 1;
+      else pendingRecommendedCount += 1;
+    }
+  }
+
+  const missingFields: Record<string, boolean> = {
+    origin: !originVal,
+    catalogueApiUrl: !catVal,
+    detailApiUrl: !detailVal,
+    sliderApiUrl: !sliderVal,
+    embedProvider: !embedVal,
+    tmdbApiKey: !tmdbVal,
+    filmDownloadUrl: !filmDlUrl,
+    filmDownloadKey: !filmDlKey,
+    supabase: sbSummary.enabled && (!sbSummary.url || !sbSummary.anonKeyConfigured),
+    smtpGateway: !smtpReady,
+    smtpFromEmail: !smtpStatus.fromEmail?.trim(),
+    freeOffer: !freeOfferActive,
+    cryptoGateApiKey: billingCfg.cryptoGateEnabled && !billingSecrets.apiKeyConfigured,
+    guestFilmPlayer: !guestFilmPlayer,
+    guestSeriePlayer: !guestSeriePlayer,
+  };
+
+  return {
+    pendingRequiredCount,
+    pendingRecommendedCount,
+    totalPendingCount: pendingRequiredCount + pendingRecommendedCount,
+    freeOfferActive,
+    tabCounts,
+    missingFields,
+    items,
   };
 }
 
@@ -1761,6 +2116,9 @@ async function findCatalogEntryById(
 async function fetchUpstreamSlider(): Promise<{ items: Slide[]; live: boolean }> {
   const [origin, sliderEndpoint] = await Promise.all([getOrigin(), getSliderApiUrl()]);
   const targetUrl = resolveCoreEndpointUrl(sliderEndpoint, origin, DEFAULT_SLIDER_API_URL);
+  if (!targetUrl) {
+    return { items: FALLBACK_SLIDER, live: false };
+  }
   const cacheKey = `slider:${targetUrl}`;
   const cached = getCached<{ items: Slide[]; live: boolean }>(cacheKey);
   if (cached) return cached;
@@ -1849,6 +2207,16 @@ async function fetchUpstreamCatalogue(filters: CatalogueFilters): Promise<Catalo
     DEFAULT_CATALOGUE_API_URL,
     params
   );
+  if (!targetUrl) {
+    return {
+      total: FALLBACK_ITEMS.length,
+      page: filters.page,
+      pages: 1,
+      approximatif: false,
+      upstreamStatus: 'fallback',
+      items: FALLBACK_ITEMS,
+    };
+  }
   const cacheKey = `cat:${targetUrl}:${filters.lang}:${filters.sort}`;
   const cached = getCached<CataloguePage>(cacheKey);
   if (cached) return cached;
@@ -2042,6 +2410,9 @@ async function queryDetailsApi(
     DEFAULT_DETAIL_API_URL,
     new URLSearchParams({ id: lookupId, type: endpointType })
   );
+  if (!targetUrl) {
+    return { responded: false, status: 503, json: null };
+  }
   const res = await fetch(targetUrl, {
     signal: AbortSignal.timeout(10_000),
     headers: { 'user-agent': 'Mozilla/5.0 (Tapenaka StreamWall)' },
@@ -2068,6 +2439,9 @@ async function fetchUpstreamDetail(
 }> {
   const [origin, detailEndpoint] = await Promise.all([getOrigin(), getDetailApiUrl()]);
   const resolvedDetailBase = resolveCoreEndpointUrl(detailEndpoint, origin, DEFAULT_DETAIL_API_URL);
+  if (!resolvedDetailBase) {
+    return { ...buildFallbackDetail(type, id), live: false };
+  }
   const cacheKey = `detail:v3:${resolvedDetailBase}:${type}:${id}`;
   const cached = getCached<{
     item: DetailItem | null;
@@ -2567,7 +2941,7 @@ export async function createApiApp(): Promise<express.Express> {
     }
 
     const user = db.users.find((u) => u.email.toLowerCase() === email);
-    if (!user || user.passwordHash !== hashPassword(password)) {
+    if (!user || !verifyPasswordHash(password, user.passwordHash)) {
       handleFailedCredentials('Identifiants incorrects.');
       return;
     }
@@ -2610,6 +2984,12 @@ export async function createApiApp(): Promise<express.Express> {
   });
 
   app.post('/api/auth/demo-login', (req, res) => {
+    if (!isSetupCompleted() || db.users.length === 0 || getRuntimeMode() === 'production') {
+      res
+        .status(403)
+        .json({ error: 'Connexion de démonstration désactivée.' });
+      return;
+    }
     if (isSupabaseEnabled()) {
       res
         .status(400)
@@ -6847,6 +7227,253 @@ export async function createApiApp(): Promise<express.Express> {
     });
   });
 
+  app.get('/api/setup/status', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const site = await getSiteConfig();
+    res.json({
+      setupRequired: !isSetupCompleted(),
+      hasAdmin: db.users.some((u) => u.role === 'admin'),
+      supabaseConfigured: isSupabaseEnabled(),
+      siteName: site.siteName,
+      runtimeMode: getRuntimeMode(),
+    });
+  });
+
+  app.post('/api/setup/test-supabase', async (req, res) => {
+    if (isSetupCompleted()) {
+      const auth = await requireAdmin(req, res);
+      if (!auth) return;
+    }
+
+    let overrideUrl: string | undefined;
+    if (typeof req.body?.url === 'string' && req.body.url.trim()) {
+      const check = validateSupabaseUrl(req.body.url);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      overrideUrl = check.url;
+    }
+    const overrideAnon =
+      typeof req.body?.anonKey === 'string' && req.body.anonKey.trim()
+        ? req.body.anonKey.trim()
+        : undefined;
+    const overrideService =
+      typeof req.body?.serviceRoleKey === 'string' && req.body.serviceRoleKey.trim()
+        ? req.body.serviceRoleKey.trim()
+        : undefined;
+
+    const report = await testSupabaseConnection({
+      url: overrideUrl,
+      anonKey: overrideAnon,
+      serviceRoleKey: overrideService,
+    });
+    res.json({ report });
+  });
+
+  app.post('/api/setup/complete', async (req, res) => {
+    if (isSetupCompleted()) {
+      res.status(409).json({
+        error: 'L’installation initiale est déjà terminée. Connectez-vous avec votre compte administrateur.',
+      });
+      return;
+    }
+
+    const rawSiteName = String(req.body?.siteName ?? 'StreamWall').trim().slice(0, 60) || 'StreamWall';
+    const rawAuthMode = req.body?.authMode === 'supabase' ? 'supabase' : 'local';
+    const rawUsername = String(req.body?.username ?? '').trim();
+    const rawEmail = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+
+    const usernameCheck = validateUsernameFormat(rawUsername);
+    if (!usernameCheck.valid) {
+      res.status(400).json({ error: usernameCheck.error || 'Pseudo administrateur invalide.' });
+      return;
+    }
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      res.status(400).json({ error: 'Adresse email administrateur invalide.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'Le mot de passe administrateur doit contenir au moins 8 caractères.' });
+      return;
+    }
+
+    let nextSbUrl = '';
+    let nextSbAnon = '';
+    let nextSbService = '';
+    if (rawAuthMode === 'supabase') {
+      const urlCheck = validateSupabaseUrl(req.body?.supabaseUrl);
+      if (!urlCheck.ok || !urlCheck.url) {
+        res.status(400).json({
+          error: !urlCheck.ok ? urlCheck.error : 'Renseignez SUPABASE_URL pour activer Supabase.',
+        });
+        return;
+      }
+      nextSbUrl = urlCheck.url;
+      nextSbAnon = typeof req.body?.supabaseAnonKey === 'string' ? req.body.supabaseAnonKey.trim() : '';
+      nextSbService =
+        typeof req.body?.supabaseServiceRoleKey === 'string'
+          ? req.body.supabaseServiceRoleKey.trim()
+          : '';
+      if (!nextSbAnon || nextSbAnon.length < 6 || /[\r\n\0]/.test(nextSbAnon)) {
+        res.status(400).json({ error: 'Renseignez une clé SUPABASE_ANON_KEY valide.' });
+        return;
+      }
+      if (nextSbService && (nextSbService.length < 6 || /[\r\n\0]/.test(nextSbService))) {
+        res.status(400).json({ error: 'Clé SUPABASE_SERVICE_ROLE_KEY invalide.' });
+        return;
+      }
+    }
+
+    db.settings.site_name = rawSiteName;
+    db.settings.runtime_mode = 'debug';
+    db.settings.inspect_redirect_url =
+      db.settings.inspect_redirect_url || DEFAULT_INSPECT_REDIRECT_URL;
+    db.settings.supabase =
+      rawAuthMode === 'supabase'
+        ? {
+            enabled: true,
+            url: nextSbUrl,
+            anonKey: nextSbAnon,
+            serviceRoleKey: nextSbService,
+          }
+        : {
+            enabled: false,
+            url: '',
+            anonKey: '',
+            serviceRoleKey: '',
+          };
+    applyRuntimeSupabaseConfigFromDb();
+
+    let adminUserId: string = crypto.randomUUID();
+    let sessionProvider: 'local' | 'supabase' = 'local';
+    let sbAccessToken: string | null = null;
+    let sbRefreshToken: string | null = null;
+    let sbExpiresAtMs: number | null = null;
+
+    if (rawAuthMode === 'supabase') {
+      const adminSb = createAdminClient();
+      const anonSb = createAnonClient();
+      if (adminSb) {
+        const { data: created, error: createErr } = await adminSb.auth.admin.createUser({
+          email: rawEmail,
+          password,
+          email_confirm: true,
+          user_metadata: {
+            username: usernameCheck.clean,
+            full_name: usernameCheck.clean,
+            display_name: usernameCheck.clean,
+          },
+        });
+        if (createErr && !String(createErr.message || '').toLowerCase().includes('already')) {
+          res.status(400).json({
+            error: `Erreur Supabase lors de la création de l’administrateur : ${createErr.message}`,
+          });
+          return;
+        }
+        if (created?.user?.id) {
+          adminUserId = created.user.id;
+        } else {
+          const allSb = await listAllSupabaseAuthUsers(adminSb);
+          const match = allSb.find((u) => (u.email || '').toLowerCase() === rawEmail);
+          if (match) adminUserId = match.id;
+        }
+        try {
+          await adminSb.from('profiles').upsert(
+            {
+              id: adminUserId,
+              username: usernameCheck.clean,
+              full_name: usernameCheck.clean,
+              contact_email: rawEmail,
+            },
+            { onConflict: 'id' }
+          );
+          await adminSb
+            .from('user_roles')
+            .upsert({ user_id: adminUserId, role: 'admin' }, { onConflict: 'user_id,role' });
+        } catch {
+          // Non-fatal if SQL schema differs; local session + role remains authoritative
+        }
+      }
+
+      if (anonSb) {
+        const { data: signInData } = await anonSb.auth.signInWithPassword({
+          email: rawEmail,
+          password,
+        });
+        if (signInData?.session) {
+          sessionProvider = 'supabase';
+          sbAccessToken = signInData.session.access_token;
+          sbRefreshToken = signInData.session.refresh_token || null;
+          sbExpiresAtMs = decodeJwtExpiryMs(sbAccessToken) ?? Date.now() + 3_600_000;
+          if (signInData.user?.id) {
+            adminUserId = signInData.user.id;
+          }
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const existingLocalIdx = db.users.findIndex(
+      (u) => u.email.toLowerCase() === rawEmail || u.id === adminUserId
+    );
+    const localAdmin: StoredUser = {
+      id: adminUserId,
+      email: rawEmail,
+      passwordHash: hashPassword(password),
+      username: usernameCheck.clean,
+      avatar: resolveUserAvatar(adminUserId),
+      role: 'admin',
+      emailVerified: true,
+      createdAt: nowIso,
+    };
+    if (existingLocalIdx >= 0) {
+      db.users[existingLocalIdx] = localAdmin;
+    } else {
+      db.users.unshift(localAdmin);
+    }
+    registerUserDirectoryEntry(adminUserId, rawEmail, usernameCheck.clean);
+    ensureDefaultFreePlanActive();
+
+    db.setup = {
+      completed: true,
+      completedAt: nowIso,
+      authMode: rawAuthMode,
+    };
+    saveDb(db);
+
+    const enriched = enrichUserProfile({
+      id: localAdmin.id,
+      email: localAdmin.email,
+      username: localAdmin.username,
+      avatar: localAdmin.avatar,
+      role: 'admin',
+      createdAt: localAdmin.createdAt,
+    });
+    const persistent = createPersistentSession({
+      userId: localAdmin.id,
+      provider: sessionProvider,
+      sbAccessToken,
+      sbRefreshToken,
+      sbExpiresAtMs,
+      userSnapshot: enriched,
+    });
+    db.sessions.push({
+      token: persistent.token,
+      userId: localAdmin.id,
+      createdAt: persistent.createdAt,
+    });
+    saveDb(db);
+    res.cookie('tapenaka_session', persistent.token, getSessionCookieOptions(req));
+    res.json({
+      ok: true,
+      token: persistent.token,
+      user: enriched,
+      redirectTo: '/admin?tab=api',
+    });
+  });
+
   app.get('/api/site/config', async (_req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, must-revalidate');
     res.json(await getSiteConfig());
@@ -6870,9 +7497,17 @@ export async function createApiApp(): Promise<express.Express> {
     res.status(404).end();
   });
 
+  app.get('/api/admin/checklist', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    ensureDefaultFreePlanActive();
+    res.json(computeAdminSetupChecklist());
+  });
+
   app.get('/api/admin/settings', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
+    ensureDefaultFreePlanActive();
     res.json({
       origin: await getOrigin(),
       catalogueApiUrl: await getCatalogueApiUrl(),
@@ -6893,9 +7528,36 @@ export async function createApiApp(): Promise<express.Express> {
       },
       smtp: getAdminSmtpStatus(),
       site: await getSiteConfig(),
+      runtimeMode: getRuntimeMode(),
+      inspectRedirectUrl: getInspectRedirectUrl(),
+      setupCompleted: isSetupCompleted(),
+      checklist: computeAdminSetupChecklist(),
       supabase: getRuntimeSupabaseSummary(),
       supabaseServiceRoleConfigured: Boolean(createAdminClient()),
       persistence: getPersistenceSummary(),
+    });
+  });
+
+  app.put('/api/admin/settings/runtime-mode', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+
+    const mode: RuntimeMode =
+      req.body?.runtimeMode === 'production' ? 'production' : 'debug';
+    const urlCheck = validateInspectRedirectUrl(req.body?.inspectRedirectUrl);
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+
+    db.settings.runtime_mode = mode;
+    db.settings.inspect_redirect_url = urlCheck.url;
+    saveDb(db);
+
+    res.json({
+      runtimeMode: mode,
+      inspectRedirectUrl: urlCheck.url,
+      site: await getSiteConfig(),
     });
   });
 
@@ -7124,10 +7786,7 @@ export async function createApiApp(): Promise<express.Express> {
     });
 
     res.json({
-      site: {
-        siteName: rawName,
-        faviconUrl: nextFaviconUrl,
-      },
+      site: await getSiteConfig(),
     });
   });
 
@@ -7762,10 +8421,13 @@ export async function createApiApp(): Promise<express.Express> {
     const targets: { name: string; url: string }[] = [
       { name: 'Hero Slider (À la une)', url: sliderResolved },
       { name: 'Catalogue & Tous les films', url: catalogueResolved },
-      { name: 'Accueil historique', url: `${candidateOrigin}/api_home.php?type=all&q=` },
+      {
+        name: 'Accueil historique',
+        url: candidateOrigin ? `${candidateOrigin}/api_home.php?type=all&q=` : '',
+      },
       { name: 'Fiche détail', url: detailResolved },
-      { name: 'Embed Film', url: `${currentEmbed}/film/54552` },
-      { name: 'Embed Série', url: `${currentEmbed}/tvs/658/1/1` },
+      { name: 'Embed Film', url: currentEmbed ? `${currentEmbed}/film/54552` : '' },
+      { name: 'Embed Série', url: currentEmbed ? `${currentEmbed}/tvs/658/1/1` : '' },
       ...(currentPinoyUrl
         ? [
             {
@@ -7778,6 +8440,16 @@ export async function createApiApp(): Promise<express.Express> {
 
     const endpoints: EndpointCheck[] = await Promise.all(
       targets.map(async (t) => {
+        if (!t.url) {
+          return {
+            name: t.name,
+            endpoint: '(Non configuré)',
+            ok: false,
+            status: null,
+            latencyMs: 0,
+            detail: 'Renseignez d’abord le domaine principal ou l’URL',
+          };
+        }
         const started = Date.now();
         try {
           const r = await fetch(t.url, {
@@ -8867,3 +9539,28 @@ async function startServer() {
 if (process.env.TAPENAKA_DISABLE_AUTOSTART !== '1') {
   startServer();
 }
+
+export function resetToFreshInstallForTest(): void {
+  if (!isTestHarnessProcess()) return;
+  const fresh = createFreshInstallDb();
+  db.setup = fresh.setup;
+  db.settings = fresh.settings;
+  db.users = [];
+  db.sessions = [];
+  saveDb(db);
+  applyRuntimeSupabaseConfigFromDb();
+  ensureDefaultFreePlanActive();
+}
+
+export function restoreSeededDbForTest(): void {
+  if (!isTestHarnessProcess()) return;
+  const seeded = createSeedDb();
+  db.setup = seeded.setup;
+  db.settings = seeded.settings;
+  db.users = seeded.users;
+  db.sessions = seeded.sessions;
+  saveDb(db);
+  applyRuntimeSupabaseConfigFromDb();
+  ensureDefaultFreePlanActive();
+}
+

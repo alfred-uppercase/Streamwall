@@ -223,6 +223,47 @@ function saveBillingDb(state: BillingDatabase): void {
 
 const billingDb: BillingDatabase = loadBillingDb();
 
+export function ensureDefaultFreePlanActive(): SubscriptionPlan {
+  const existing = billingDb.plans.find((p) => p.id === 'free' || p.tier === 'free');
+  if (existing) {
+    if (!existing.active) {
+      existing.active = true;
+      existing.updatedAt = new Date().toISOString();
+      saveBillingDb(billingDb);
+    }
+    return existing;
+  }
+  const now = new Date().toISOString();
+  const freePlan: SubscriptionPlan = {
+    id: 'free',
+    tier: 'free',
+    name: 'Gratuit',
+    description: 'Accès de base au catalogue StreamWall avec lecteur invité.',
+    price: 0,
+    currency: billingDb.config.defaultCurrency || 'EUR',
+    billingCycle: 'none',
+    durationDays: 0,
+    autoRenew: false,
+    active: true,
+    features: [
+      'Accès complet au catalogue films, séries et animes',
+      'Liste de favoris & reprise de lecture',
+      'Lecteur standard (avec publicité)',
+      'Avatar personnalisé aléatoire',
+    ],
+    players: {
+      film: DEFAULT_PLAYERS.player_guest_film,
+      serie: DEFAULT_PLAYERS.player_guest_serie,
+    },
+    filmDownloadsEnabled: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  billingDb.plans.unshift(freePlan);
+  saveBillingDb(billingDb);
+  return freePlan;
+}
+
 export function registerUserDirectoryEntry(userId: string, email?: string, username?: string): void {
   if (!userId || !email || !email.includes('@')) return;
   const dir = billingDb.userDirectory ?? {};

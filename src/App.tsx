@@ -21,6 +21,7 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { PopupManager } from './components/PopupManager';
 import { WebPushAutoPrompt } from './components/WebPushAutoPrompt';
 import { AppErrorBoundary } from './components/ErrorBoundary';
+import { SiteProtectionGuard } from './components/SiteProtectionGuard';
 import { unlockScreenOrientation } from './lib/orientation';
 import type { MenuLinkConfig } from './shared/types';
 
@@ -71,6 +72,9 @@ const CustomDetailPage = lazy(() =>
 );
 const LinkProtectPage = lazy(() =>
   import('./pages/LinkProtectPage').then((m) => ({ default: m.LinkProtectPage }))
+);
+const SetupPage = lazy(() =>
+  import('./pages/SetupPage').then((m) => ({ default: m.SetupPage }))
 );
 
 function RouteLoadingFallback() {
@@ -146,7 +150,8 @@ const FALLBACK_FOOTER_LINKS: MenuLinkConfig[] = [
 ];
 
 function AppShell() {
-  const { siteName } = useSiteConfig();
+  const { siteName, setupRequired } = useSiteConfig();
+  const location = useLocation();
   const { isMember, isPro, isAdmin } = useAuth();
   const billingPlansQuery = useQuery({
     queryKey: ['billing-plans'],
@@ -172,9 +177,14 @@ function AppShell() {
         isMenuLinkVisibleForUser(item, { isMember, isPro, isAdmin, showProMenu })
     );
 
+  if (setupRequired && location.pathname !== '/setup') {
+    return <Navigate to="/setup" replace />;
+  }
+
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip bg-background text-foreground pb-24 md:pb-0">
       <ScrollToTop />
+      <SiteProtectionGuard />
       <AnalyticsTracker />
       <OfflineIndicator />
       <WebPushAutoPrompt />
@@ -183,6 +193,7 @@ function AppShell() {
       <div className="flex-1">
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
+            <Route path="/setup" element={<SetupPage />} />
             <Route path="/" element={<HomePage />} />
             <Route path="/catalogue" element={<CataloguePage />} />
             <Route path="/pinoy" element={<PinoyCataloguePage />} />

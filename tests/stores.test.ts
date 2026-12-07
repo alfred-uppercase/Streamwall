@@ -1779,3 +1779,39 @@ test('notificationsStore guestPlayerNotice defaults disabled, sanitizes input, a
     updateGuestPlayerNotice({ ...DEFAULT_GUEST_PLAYER_NOTICE });
   }
 });
+
+test('billingStore ensureDefaultFreePlanActive creates or reactivates the free plan by default', async () => {
+  const { ensureDefaultFreePlanActive, listPlans, upsertPlan } = await import(
+    '../src/server/billingStore.ts'
+  );
+
+  const initialFree = ensureDefaultFreePlanActive();
+  assert.equal(initialFree.id, 'free');
+  assert.equal(initialFree.tier, 'free');
+  assert.equal(initialFree.active, true);
+  assert.equal(initialFree.price, 0);
+
+  // Even if disabled, ensureDefaultFreePlanActive restores it active
+  const toggled = upsertPlan({
+    id: initialFree.id,
+    tier: 'free',
+    name: initialFree.name,
+    description: initialFree.description,
+    price: 0,
+    currency: initialFree.currency,
+    billingCycle: 'none',
+    durationDays: 0,
+    autoRenew: false,
+    active: false,
+    features: initialFree.features,
+    players: initialFree.players,
+    filmDownloadsEnabled: false,
+  });
+  assert.ok(toggled.plan);
+  assert.equal(toggled.plan.active, false);
+
+  const restored = ensureDefaultFreePlanActive();
+  assert.equal(restored.active, true);
+  assert.equal(listPlans(false).some((p) => p.tier === 'free' && p.active), true);
+});
+

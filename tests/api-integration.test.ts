@@ -10,7 +10,9 @@ process.env.TAPENAKA_DB_FILE = path.join(tempDir, 'api.sqlite');
 process.env.TAPENAKA_DISABLE_AUTOSTART = '1';
 process.env.TAPENAKA_SILENT_LOGS = '1';
 
-const { createApiApp } = await import('../server.ts');
+const { createApiApp, resetToFreshInstallForTest, restoreSeededDbForTest } = await import(
+  '../server.ts'
+);
 const { listErrorLogs } = await import('../src/server/errorLogger.ts');
 const { peekCaptchaAnswerForTest } = await import('../src/server/security.ts');
 
@@ -3683,4 +3685,196 @@ test('Admin Supabase configuration (RBAC, SSRF, masking) & API-First resilience 
     });
   }
 });
+
+test('Autonomous First-Run Setup Wizard, One-Time Lock, Admin Checklist Bubbles, and Debug/Production Runtime Mode', async () => {
+  resetToFreshInstallForTest();
+
+  try {
+    // 1. Fresh server reports setupRequired=true on both /api/setup/status and /api/site/config
+    const [statusRes, siteCfgRes] = await Promise.all([
+      fetch(`${baseUrl}/api/setup/status`),
+      fetch(`${baseUrl}/api/site/config`),
+    ]);
+    assert.equal(statusRes.status, 200);
+    assert.equal(siteCfgRes.status, 200);
+    const statusJson = (await statusRes.json()) as {
+      setupRequired: boolean;
+      hasAdmin: boolean;
+      runtimeMode: string;
+      inspectRedirectUrl: string;
+    };
+    const siteCfgJson = (await siteCfgRes.json()) as {
+      setupRequired?: boolean;
+      runtimeMode?: string;
+    };
+    assert.equal(statusJson.setupRequired, true);
+    assert.equal(statusJson.hasAdmin, false);
+    assert.equal(statusJson.runtimeMode, 'debug');
+    assert.equal(siteCfgJson.setupRequired, true);
+    assert.equal(siteCfgJson.runtimeMode, 'debug');
+
+    // 2. Demo-login MUST be blocked before setup is completed
+    const demoBeforeSetup = await fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(demoBeforeSetup.status, 403);
+
+    // 3. Setup SSRF test for Supabase blocks internal addresses
+    const ssrfSb = await fetch(`${baseUrl}/api/setup/test-supabase`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'http://127.0.0.1:54321' }),
+    });
+    assert.equal(ssrfSb.status, 400);
+
+    // 4. Short password rejected, valid setup completes & creates Admin + Free Offer + session
+    const weakComplete = await fetch(`${baseUrl}/api/setup/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authMode: 'local',
+        siteName: 'MonSite',
+        username: 'superadmin',
+        email: 'boss@monsite.example',
+        password: '123',
+      }),
+    });
+    assert.equal(weakComplete.status, 400);
+
+    const completeRes = await fetch(`${baseUrl}/api/setup/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authMode: 'local',
+        siteName: 'MonSite Autonome',
+        username: 'SuperAdmin',
+        email: 'boss@monsite.example',
+        password: 'StrongPassword#2026',
+      }),
+    });
+    assert.equal(completeRes.status, 200);
+    const setCookie = completeRes.headers.get('set-cookie') || '';
+    assert.match(setCookie, /tapenaka_session=sws_/);
+    const completeJson = (await completeRes.json()) as {
+      token: string;
+      redirectTo: string;
+      user: { email: string; role: string; username: string };
+    };
+    assert.ok(completeJson.token.startsWith('sws_'));
+    assert.equal(completeJson.redirectTo, '/admin?tab=api');
+    assert.equal(completeJson.user.role, 'admin');
+    assert.equal(completeJson.user.email, 'boss@monsite.example');
+
+    // 5. Repeat /api/setup/complete is permanently locked (409)
+    const repeatSetup = await fetch(`${baseUrl}/api/setup/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authMode: 'local',
+        username: 'hacker',
+        email: 'hacker@monsite.example',
+        password: 'StrongPassword#2026',
+      }),
+    });
+    assert.equal(repeatSetup.status, 409);
+
+    // 6. Newly created Admin can log in with password (salted scrypt verification)
+    const capRes = await fetch(`${baseUrl}/api/auth/captcha`);
+    const capJson = (await capRes.json()) as { captchaToken: string };
+    const captchaAnswer = peekCaptchaAnswerForTest(capJson.captchaToken);
+    assert.ok(captchaAnswer);
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'boss@monsite.example',
+        password: 'StrongPassword#2026',
+        captchaToken: capJson.captchaToken,
+        captchaAnswer,
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginJson = (await loginRes.json()) as { token: string; user: { role: string } };
+    assert.equal(loginJson.user.role, 'admin');
+
+    // 7. Admin Checklist & Tab Bubbles reflect missing APIs/TMDB/Emails/Players and active Free offer
+    const checklistRes = await fetch(`${baseUrl}/api/admin/checklist`, {
+      headers: { Authorization: `Bearer ${completeJson.token}` },
+    });
+    assert.equal(checklistRes.status, 200);
+    const checklistJson = (await checklistRes.json()) as {
+      freeOfferActive: boolean;
+      totalPendingCount: number;
+      pendingRequiredCount: number;
+      tabCounts: Record<string, number>;
+      missingFields: Record<string, boolean>;
+    };
+    assert.equal(checklistJson.freeOfferActive, true);
+    assert.ok(checklistJson.totalPendingCount >= 4);
+    assert.ok(checklistJson.tabCounts.api >= 3);
+    assert.ok(checklistJson.tabCounts.emails >= 1);
+    assert.equal(checklistJson.tabCounts.offers ?? 0, 0);
+    assert.equal(checklistJson.missingFields.origin, true);
+    assert.equal(checklistJson.missingFields.tmdbApiKey, true);
+    assert.equal(checklistJson.missingFields.smtpGateway, true);
+    assert.equal(checklistJson.missingFields.freeOffer, false);
+    assert.equal(checklistJson.missingFields.guestFilmPlayer, false);
+
+    // 8. Runtime Mode (Debug -> Production) rejects unsafe redirect URLs & activates anti-inspection config
+    const badModeRes = await fetch(`${baseUrl}/api/admin/settings/runtime-mode`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${completeJson.token}`,
+      },
+      body: JSON.stringify({
+        runtimeMode: 'production',
+        inspectRedirectUrl: 'javascript:alert(1)',
+      }),
+    });
+    assert.equal(badModeRes.status, 400);
+
+    const prodModeRes = await fetch(`${baseUrl}/api/admin/settings/runtime-mode`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${completeJson.token}`,
+      },
+      body: JSON.stringify({
+        runtimeMode: 'production',
+        inspectRedirectUrl: 'google.com',
+      }),
+    });
+    assert.equal(prodModeRes.status, 200);
+    const prodModeJson = (await prodModeRes.json()) as {
+      runtimeMode: string;
+      inspectRedirectUrl: string;
+    };
+    assert.equal(prodModeJson.runtimeMode, 'production');
+    assert.equal(prodModeJson.inspectRedirectUrl, 'https://google.com/');
+
+    const prodSiteCfg = (await (await fetch(`${baseUrl}/api/site/config`)).json()) as {
+      setupRequired?: boolean;
+      runtimeMode?: string;
+      inspectRedirectUrl?: string;
+    };
+    assert.equal(prodSiteCfg.setupRequired, false);
+    assert.equal(prodSiteCfg.runtimeMode, 'production');
+    assert.equal(prodSiteCfg.inspectRedirectUrl, 'https://google.com/');
+
+    // Demo login is also disabled automatically in production mode
+    const demoInProd = await fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(demoInProd.status, 403);
+  } finally {
+    restoreSeededDbForTest();
+  }
+});
+
 

@@ -416,10 +416,15 @@ export interface GuestPlayerNoticeConfig {
   ctaPath: string;
 }
 
+export type RuntimeMode = 'debug' | 'production';
+
 export interface SiteConfig {
   siteName: string;
   faviconUrl: string;
   guestPlayerNotice?: GuestPlayerNoticeConfig;
+  setupRequired?: boolean;
+  runtimeMode?: RuntimeMode;
+  inspectRedirectUrl?: string;
 }
 
 export interface NotificationRecord {
@@ -1285,3 +1290,43 @@ export interface SupabaseTestReport {
   message: string;
   checkedAt: string;
 }
+
+export interface SetupStatusResponse {
+  setupRequired: boolean;
+  hasAdmin: boolean;
+  supabaseConfigured: boolean;
+  siteName: string;
+  runtimeMode: RuntimeMode;
+}
+
+export type AdminChecklistTabKey =
+  | 'api'
+  | 'emails'
+  | 'offers'
+  | 'players'
+  | 'homeSections'
+  | 'modules'
+  | 'notifications'
+  | 'privacy';
+
+export interface AdminSetupChecklistItem {
+  id: string;
+  tab: AdminChecklistTabKey;
+  sectionId?: string;
+  fieldKey?: string;
+  label: string;
+  description: string;
+  severity: 'required' | 'recommended';
+  completed: boolean;
+}
+
+export interface AdminSetupChecklist {
+  pendingRequiredCount: number;
+  pendingRecommendedCount: number;
+  totalPendingCount: number;
+  freeOfferActive: boolean;
+  tabCounts: Record<string, number>;
+  missingFields: Record<string, boolean>;
+  items: AdminSetupChecklistItem[];
+}
+

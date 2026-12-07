@@ -196,6 +196,7 @@ export function AdminHomeSectionsTab() {
       setDraft(sectionToDraft(res.section));
       setApiTestResult(null);
       void queryClient.invalidateQueries({ queryKey: ['admin-home-sections'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['home'] });
       toast.success(`Section « ${res.section.title} » enregistrée`);
     },
@@ -210,6 +211,7 @@ export function AdminHomeSectionsTab() {
       setDraft(makeEmptySectionDraft(nextDefaultOrder));
       setApiTestResult(null);
       void queryClient.invalidateQueries({ queryKey: ['admin-home-sections'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['home'] });
       toast.success('Section supprimée');
     },
@@ -224,6 +226,7 @@ export function AdminHomeSectionsTab() {
       setDraft(sectionToDraft(res.section));
       setApiTestResult(null);
       void queryClient.invalidateQueries({ queryKey: ['admin-home-sections'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['home'] });
       toast.success('Section « Dernières séries » restaurée');
     },

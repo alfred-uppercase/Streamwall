@@ -128,7 +128,11 @@ function emptyPromoDraft(defaultPlanId: string): PromoDraft {
   };
 }
 
-export function AdminBillingTab() {
+export function AdminBillingTab({
+  missingFields,
+}: {
+  missingFields?: Record<string, boolean>;
+} = {}) {
   const queryClient = useQueryClient();
   const billingQuery = useQuery({
     queryKey: ['admin-billing'],
@@ -192,6 +196,7 @@ export function AdminBillingTab() {
     onSuccess: (res) => {
       setDraft(planToDraft(res.plan));
       void queryClient.invalidateQueries({ queryKey: ['admin-billing'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-plans'] });
       void queryClient.invalidateQueries({ queryKey: ['details'] });
       toast.success(`Offre « ${res.plan.name} » enregistrée.`);
@@ -236,6 +241,7 @@ export function AdminBillingTab() {
     onSuccess: () => {
       setDraft(null);
       void queryClient.invalidateQueries({ queryKey: ['admin-billing'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-plans'] });
       toast.success('Offre supprimée.');
     },
@@ -247,6 +253,7 @@ export function AdminBillingTab() {
     onSuccess: () => {
       setConfigEdit({});
       void queryClient.invalidateQueries({ queryKey: ['admin-billing'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-plans'] });
       toast.success('Configuration des paiements enregistrée.');
     },
@@ -264,6 +271,7 @@ export function AdminBillingTab() {
       setApiKeyInput('');
       setWebhookSecretInput('');
       void queryClient.invalidateQueries({ queryKey: ['admin-billing'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-plans'] });
       toast.success('Clé API de paiement mise à jour.');
     },
@@ -363,7 +371,7 @@ export function AdminBillingTab() {
     <div className="space-y-8">
       {/* 1. Offers Management + Player Config per Offer */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <section className="rounded-xl border border-border bg-card p-5 lg:col-span-5 space-y-4">
+        <section id="admin-offers-plans" className="rounded-xl border border-border bg-card p-5 lg:col-span-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-xl font-semibold text-foreground">
@@ -372,6 +380,12 @@ export function AdminBillingTab() {
               <p className="text-xs text-muted-foreground">
                 Prix, renouvellement et lecteur attribué à chaque offre.
               </p>
+              {plans.some((p) => p.tier === 'free' && p.active) && (
+                <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400">
+                  <CheckCircle2 className="size-3" />
+                  <span>Offre Gratuit par défaut active</span>
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -1045,7 +1059,7 @@ export function AdminBillingTab() {
 
       {/* 2. Payment Gateways Configuration */}
       {mergedConfig && (
-        <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+        <section id="admin-offers-payments" className="rounded-xl border border-border bg-card p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
             <div>
               <h2 className="font-display text-xl font-semibold text-foreground">
@@ -1142,10 +1156,16 @@ export function AdminBillingTab() {
                 <label className="block text-xs">
                   <span className="mb-1 flex items-center justify-between gap-2 font-medium text-foreground">
                     <span>Clé API (Par Carte ou Crypto)</span>
-                    {secretsStatus?.apiKeyMask && (
+                    {secretsStatus?.apiKeyMask ? (
                       <span className="font-mono text-[11px] text-emerald-400">
                         Actuelle : {secretsStatus.apiKeyMask}
                       </span>
+                    ) : (
+                      (missingFields?.cryptoGateApiKey || mergedConfig.cryptoGateEnabled) && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                          À remplir
+                        </span>
+                      )
                     )}
                   </span>
                   <div className="flex items-center gap-2">
@@ -1158,7 +1178,12 @@ export function AdminBillingTab() {
                           ? 'Coller une nouvelle clé pour remplacer…'
                           : 'Coller votre clé API…'
                       }
-                      className="w-full rounded-lg border border-input bg-card px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                      className={`w-full rounded-lg border px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none ${
+                        !secretsStatus?.apiKeyConfigured &&
+                        (missingFields?.cryptoGateApiKey || mergedConfig.cryptoGateEnabled)
+                          ? 'border-amber-500/70 bg-amber-500/5'
+                          : 'border-input bg-card'
+                      }`}
                     />
                     <button
                       type="button"

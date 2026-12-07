@@ -6,6 +6,7 @@ import type {
   AdminNotificationTarget,
   AdminOverview,
   AdminPaymentSecretsStatus,
+  AdminSetupChecklist,
   AdminSmtpSettings,
   AdminSmtpStatus,
   ApiHealthReport,
@@ -56,6 +57,8 @@ import type {
   ProtectedLinkUnlockResponse,
   PushDispatchResult,
   PushStats,
+  RuntimeMode,
+  SetupStatusResponse,
   SiteConfig,
   SiteNavigationConfig,
   SubscriptionPlan,
@@ -540,7 +543,37 @@ export const api = {
     apiRequest<{ ok: boolean }>(`/api/admin/users/${encodeURIComponent(userId)}`, {
       method: 'DELETE',
     }),
+  setupStatus: () => apiRequest<SetupStatusResponse>('/api/setup/status'),
+  setupTestSupabase: (payload: {
+    url?: string;
+    anonKey?: string;
+    serviceRoleKey?: string;
+  }) =>
+    apiRequest<{ report: SupabaseTestReport }>('/api/setup/test-supabase', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  setupComplete: (payload: {
+    siteName: string;
+    authMode: 'local' | 'supabase';
+    supabaseUrl?: string;
+    supabaseAnonKey?: string;
+    supabaseServiceRoleKey?: string;
+    username: string;
+    email: string;
+    password: string;
+  }) =>
+    apiRequest<{
+      ok: boolean;
+      token: string;
+      user: UserProfile;
+      redirectTo: string;
+    }>('/api/setup/complete', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   siteConfig: () => apiRequest<SiteConfig>('/api/site/config'),
+  adminChecklist: () => apiRequest<AdminSetupChecklist>('/api/admin/checklist'),
   adminSettings: () =>
     apiRequest<{
       origin: string;
@@ -557,6 +590,10 @@ export const api = {
       filmDownload?: FilmDownloadAdminConfig;
       smtp: AdminSmtpStatus;
       site: SiteConfig;
+      runtimeMode?: RuntimeMode;
+      inspectRedirectUrl?: string;
+      setupCompleted?: boolean;
+      checklist?: AdminSetupChecklist;
       supabase?: SupabaseAdminConfig;
       supabaseServiceRoleConfigured?: boolean;
       persistence?: {
@@ -566,6 +603,18 @@ export const api = {
         modules: { key: string; updatedAt: string }[];
       };
     }>('/api/admin/settings'),
+  adminSaveRuntimeMode: (payload: {
+    runtimeMode: RuntimeMode;
+    inspectRedirectUrl: string;
+  }) =>
+    apiRequest<{
+      runtimeMode: RuntimeMode;
+      inspectRedirectUrl: string;
+      site: SiteConfig;
+    }>('/api/admin/settings/runtime-mode', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   adminSaveSupabase: (payload: {
     enabled?: boolean;
     url?: string;
