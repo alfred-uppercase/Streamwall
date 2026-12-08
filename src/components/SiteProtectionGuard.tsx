@@ -71,24 +71,15 @@ export function SiteProtectionGuard() {
     };
 
     const checkDevtoolsProbe = () => {
-      if (redirectedRef.current) return;
+      if (redirectedRef.current || document.hidden) return;
 
-      // Top-level desktop docked DevTools size check (skip inside iframes & mobile touch screens)
-      const isTopLevel = window.top === window.self;
+      // Active debugger pause detection when inspection is forced (no window size heuristic,
+      // which false-positives when Safari's sidebar, vertical tabs, or page zoom are open)
       const isCoarsePointer =
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(pointer: coarse)').matches;
+      if (isCoarsePointer) return;
 
-      if (isTopLevel && !isCoarsePointer) {
-        const widthDiff = window.outerWidth - window.innerWidth;
-        const heightDiff = window.outerHeight - window.innerHeight;
-        if (widthDiff > 240 || heightDiff > 260) {
-          triggerRedirect();
-          return;
-        }
-      }
-
-      // Active debugger pause detection when inspection is forced
       try {
         const t0 = performance.now();
         // eslint-disable-next-line no-new-func
