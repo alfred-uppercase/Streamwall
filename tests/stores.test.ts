@@ -1815,3 +1815,107 @@ test('billingStore ensureDefaultFreePlanActive creates or reactivates the free p
   assert.equal(listPlans(false).some((p) => p.tier === 'free' && p.active), true);
 });
 
+test('tvStore parses M3U playlists, blocks SSRF URLs, queries channels, persists user prefs, and syncs TV nav menu', async () => {
+  const {
+    clearTvCache,
+    createDefaultTvConfig,
+    getHydratedTvUserState,
+    parseM3uPlaylist,
+    queryTvChannels,
+    recordTvRecent,
+    setTvDatasetForTest,
+    toggleTvFavorite,
+    translateTvCategory,
+    updateTvAdminConfig,
+    validateExternalTvUrl,
+  } = await import('../src/server/tvStore.ts');
+  const {
+    createDefaultNavigationConfig,
+    getSiteNavigation,
+    resetSiteNavigation,
+    syncTvNavigationMenu,
+    validateCustomModuleSlug,
+  } = await import('../src/server/customModulesStore.ts');
+
+  // Reserved slug check + default nav_tv item
+  assert.equal(validateCustomModuleSlug('tv').ok, false);
+  const defNav = createDefaultNavigationConfig();
+  assert.ok(defNav.items.some((i) => i.id === 'nav_tv' && i.path === '/tv' && i.icon === 'tv'));
+
+  const syncedNav = syncTvNavigationMenu({ enabled: true, label: 'Chaînes Live' });
+  assert.equal(
+    syncedNav.items.find((i) => i.id === 'nav_tv')?.label,
+    'Chaînes Live'
+  );
+  resetSiteNavigation();
+  assert.equal(getSiteNavigation().items.find((i) => i.id === 'nav_tv')?.label, 'TV');
+
+  // SSRF URL validations
+  assert.equal(validateExternalTvUrl('http://127.0.0.1/playlist.m3u').ok, false);
+  assert.equal(validateExternalTvUrl('http://localhost:8080/live.m3u8').ok, false);
+  assert.equal(validateExternalTvUrl('http://169.254.169.254/latest/meta-data').ok, false);
+  assert.equal(validateExternalTvUrl('http://192.168.1.10/list.m3u').ok, false);
+  assert.equal(validateExternalTvUrl('http://0x7f000001/list.m3u').ok, false);
+  assert.equal(validateExternalTvUrl('javascript:alert(1)').ok, false);
+  assert.equal(validateExternalTvUrl('https://user:pass@example.com/list.m3u').ok, false);
+  assert.equal(validateExternalTvUrl('https://iptv.example.com/fr.m3u').ok, true);
+
+  // French category translations
+  assert.equal(translateTvCategory('animation'), 'Animation');
+  assert.equal(translateTvCategory('business'), 'Entreprise');
+  assert.equal(translateTvCategory('classic'), 'Classique');
+
+  // M3U parser deduplication, HTTPS sorting, and unsafe URL filtering
+  const sampleM3u = `#EXTM3U
+#EXTINF:-1 tvg-id="Mangas.fr" tvg-logo="https://cdn.example.com/mangas.png" tvg-country="FR" group-title="Animation",Mangas
+#EXTVLCOPT:http-referrer=https://mangas.example.com
+http://stream.example.com/mangas-http.m3u8
+#EXTINF:-1 tvg-id="Mangas.fr" tvg-country="FR" group-title="Animation",Mangas
+https://stream.example.com/mangas-https.m3u8
+#EXTINF:-1 tvg-id="ADNTVPlus.fr" tvg-logo="https://cdn.example.com/adn.png" tvg-country="FR" group-title="Animation",ADN TV+
+https://stream.example.com/adn.m3u8
+#EXTINF:-1 tvg-id="Evil.local" tvg-country="FR" group-title="News",Evil
+http://127.0.0.1/private.m3u8
+`;
+  const parsed = parseM3uPlaylist(sampleM3u, 'FR');
+  assert.equal(parsed.length, 2);
+  const mangas = parsed.find((c) => c.id === 'Mangas.fr');
+  assert.ok(mangas);
+  assert.equal(mangas.streams.length, 2);
+  assert.equal(mangas.streams[0]?.isHttps, true);
+  assert.equal(mangas.streams[0]?.url, 'https://stream.example.com/mangas-https.m3u8');
+  assert.equal(mangas.streams[1]?.referrer, 'https://mangas.example.com');
+
+  // Query filtering & user favorites/recent state
+  const channelMap = new Map(parsed.map((c) => [c.id, c]));
+  setTvDatasetForTest({
+    channels: parsed,
+    channelMap,
+    countries: [{ code: 'FR', name: 'France', flag: '🇫🇷', count: 2 }],
+    categories: [{ id: 'animation', label: 'Animation', count: 2 }],
+    fetchedAt: new Date().toISOString(),
+    sourceStatus: 'live',
+  });
+
+  const filtered = await queryTvChannels({ country: 'FR', category: 'animation', q: 'adn' });
+  assert.equal(filtered.total, 1);
+  assert.equal(filtered.channels[0]?.id, 'ADNTVPlus.fr');
+
+  const testUser = `tv-user-${Date.now()}`;
+  const favOn = toggleTvFavorite(testUser, 'Mangas.fr');
+  assert.equal(favOn.isFavorite, true);
+  assert.deepEqual(favOn.favoriteIds, ['Mangas.fr']);
+
+  recordTvRecent(testUser, 'ADNTVPlus.fr');
+  recordTvRecent(testUser, 'Mangas.fr');
+  const userState = await getHydratedTvUserState(testUser);
+  assert.deepEqual(userState.recentIds, ['Mangas.fr', 'ADNTVPlus.fr']);
+  assert.equal(userState.favoriteChannels[0]?.name, 'Mangas');
+  assert.equal(userState.recentChannels[0]?.name, 'Mangas');
+
+  const favOff = toggleTvFavorite(testUser, 'Mangas.fr');
+  assert.equal(favOff.isFavorite, false);
+
+  updateTvAdminConfig(createDefaultTvConfig());
+  clearTvCache();
+});

@@ -59,6 +59,7 @@ const RESERVED_SLUGS = new Set([
   'film',
   'serie',
   'anime',
+  'tv',
   'catalogue',
   'favoris',
   'profil',
@@ -152,6 +153,7 @@ export function createDefaultNavigationConfig(): SiteNavigationConfig {
   return {
     updatedAt: now,
     communityNavRemoved: true,
+    tvNavSeeded: true,
     items: [
       {
         id: 'nav_accueil',
@@ -208,6 +210,20 @@ export function createDefaultNavigationConfig(): SiteNavigationConfig {
         order: 40,
         authRule: 'all',
         systemKey: 'pinoy',
+      },
+      {
+        id: 'nav_tv',
+        label: 'TV',
+        path: '/tv',
+        icon: 'tv',
+        exact: false,
+        enabled: true,
+        desktop: true,
+        mobile: true,
+        footer: true,
+        order: 45,
+        authRule: 'all',
+        systemKey: 'tv',
       },
       {
         id: 'nav_suggestion',
@@ -350,12 +366,36 @@ function loadNavigationConfig(): SiteNavigationConfig {
           mutated = true;
         }
       }
+      if (!stored.tvNavSeeded) {
+        const hasTv = cleaned.some(
+          (i) => i.id === 'nav_tv' || i.systemKey === 'tv' || i.path === '/tv'
+        );
+        if (!hasTv) {
+          const defaultTvItem: MenuLinkConfig = {
+            id: 'nav_tv',
+            label: 'TV',
+            path: '/tv',
+            icon: 'tv',
+            exact: false,
+            enabled: true,
+            desktop: true,
+            mobile: true,
+            footer: true,
+            order: 45,
+            authRule: 'all',
+            systemKey: 'tv',
+          };
+          cleaned = [...cleaned, defaultTvItem].sort((a, b) => a.order - b.order);
+        }
+        mutated = true;
+      }
       const next: SiteNavigationConfig = {
         items: cleaned,
         updatedAt: stored.updatedAt || new Date().toISOString(),
         communityNavRemoved: true,
+        tvNavSeeded: true,
       };
-      if (mutated || !stored.communityNavRemoved) {
+      if (mutated || !stored.communityNavRemoved || !stored.tvNavSeeded) {
         writeModuleSnapshot('navigation', next);
       }
       return next;
@@ -406,10 +446,55 @@ export function updateSiteNavigation(
     items: cleaned,
     updatedAt: new Date().toISOString(),
     communityNavRemoved: true,
+    tvNavSeeded: true,
   };
   navigationState = next;
   writeModuleSnapshot('navigation', next);
   return { ok: true, navigation: next };
+}
+
+export function syncTvNavigationMenu(opts: {
+  enabled: boolean;
+  label?: string;
+}): SiteNavigationConfig {
+  const cleanLabel = cleanText(opts.label, 36, 'TV');
+  const existingIdx = navigationState.items.findIndex(
+    (i) => i.id === 'nav_tv' || i.systemKey === 'tv' || i.path === '/tv'
+  );
+  const nextItems = [...navigationState.items];
+  if (existingIdx >= 0) {
+    nextItems[existingIdx] = {
+      ...nextItems[existingIdx],
+      label: cleanLabel || nextItems[existingIdx].label,
+      enabled: opts.enabled,
+    };
+  } else if (opts.enabled) {
+    nextItems.push({
+      id: 'nav_tv',
+      label: cleanLabel || 'TV',
+      path: '/tv',
+      icon: 'tv',
+      exact: false,
+      enabled: true,
+      desktop: true,
+      mobile: true,
+      footer: true,
+      order: 45,
+      authRule: 'all',
+      systemKey: 'tv',
+    });
+    nextItems.sort((a, b) => a.order - b.order);
+  }
+  const next: SiteNavigationConfig = {
+    ...navigationState,
+    items: nextItems,
+    updatedAt: new Date().toISOString(),
+    communityNavRemoved: true,
+    tvNavSeeded: true,
+  };
+  navigationState = next;
+  writeModuleSnapshot('navigation', next);
+  return next;
 }
 
 export function resetSiteNavigation(): SiteNavigationConfig {

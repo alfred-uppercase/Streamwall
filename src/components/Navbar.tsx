@@ -31,6 +31,7 @@ const FALLBACK_NAV_ITEMS: MenuLinkConfig[] = [
   { id: 'nav_favoris', label: 'Ma liste', path: '/favoris', icon: 'heart', exact: false, enabled: true, desktop: true, mobile: true, footer: false, order: 20, authRule: 'member' },
   { id: 'nav_catalogue', label: 'Catalogue', path: '/catalogue', icon: 'layout-grid', exact: false, enabled: true, desktop: true, mobile: true, footer: true, order: 30, authRule: 'all' },
   { id: 'nav_pinoy', label: 'Pinoy', path: '/pinoy', icon: 'film', exact: false, enabled: true, desktop: true, mobile: true, footer: true, order: 40, authRule: 'all' },
+  { id: 'nav_tv', label: 'TV', path: '/tv', icon: 'tv', exact: false, enabled: true, desktop: true, mobile: true, footer: true, order: 45, authRule: 'all' },
   { id: 'nav_suggestion', label: 'Suggestion', path: '/suggestion', icon: 'sparkles', exact: false, enabled: true, desktop: true, mobile: true, footer: true, order: 50, authRule: 'all' },
   { id: 'nav_abonnement', label: 'Devenir Pro', path: '/abonnement', icon: 'crown', exact: false, enabled: true, desktop: true, mobile: false, footer: true, order: 70, authRule: 'pro_offers' },
   { id: 'nav_admin', label: 'Admin', path: '/admin', icon: 'shield', exact: false, enabled: true, desktop: true, mobile: false, footer: false, order: 90, authRule: 'admin' },

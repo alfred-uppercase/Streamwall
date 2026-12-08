@@ -26,6 +26,7 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  Tv,
   Upload,
   Users,
   X,
@@ -86,6 +87,9 @@ const AdminHomeSectionsTab = lazy(() =>
 const AdminCustomApisTab = lazy(() =>
   import('../components/AdminCustomApisTab').then((m) => ({ default: m.AdminCustomApisTab }))
 );
+const AdminTvTab = lazy(() =>
+  import('../components/AdminTvTab').then((m) => ({ default: m.AdminTvTab }))
+);
 const PlayReportPanel = lazy(() =>
   import('../components/PlayReportPanel').then((m) => ({ default: m.PlayReportPanel }))
 );
@@ -122,6 +126,7 @@ type AdminTab =
   | 'navigation'
   | 'homeSections'
   | 'modules'
+  | 'tv'
   | 'requests'
   | 'notifications'
   | 'popups'
@@ -140,6 +145,7 @@ const VALID_TABS: AdminTab[] = [
   'navigation',
   'homeSections',
   'modules',
+  'tv',
   'requests',
   'notifications',
   'popups',
@@ -159,6 +165,7 @@ const TAB_TITLE_MAP: Record<AdminTab, string> = {
   navigation: 'Administration · Menus (PC & Mobile)',
   homeSections: 'Administration · Sections Accueil',
   modules: 'Administration · APIs & Lecteurs',
+  tv: 'Administration · TV en direct',
   requests: 'Administration · Signalements & Demandes',
   notifications: 'Administration · Notifications',
   popups: 'Administration · Popups',
@@ -845,6 +852,7 @@ export function AdminPage() {
             ['navigation', 'Menus', Menu],
             ['homeSections', 'Sections Accueil', LayoutGrid],
             ['modules', 'APIs & Lecteurs', Plug],
+            ['tv', 'TV en direct', Tv],
             ['requests', 'Signalements & Demandes', Flag],
             ['notifications', 'Notifications', Bell],
             ['popups', 'Popups', Layers],
@@ -939,6 +947,9 @@ export function AdminPage() {
 
         {/* TAB: CUSTOM API MODULES */}
         {tab === 'modules' && <AdminCustomApisTab />}
+
+        {/* TAB: LIVE TV (IPTV-ORG / M3U) */}
+        {tab === 'tv' && <AdminTvTab onOpenMenus={() => setTab('navigation')} />}
 
         {/* TAB: BROKEN REPORTS & MISSING TITLE REQUESTS */}
         {tab === 'requests' && <AdminRequestsTab />}

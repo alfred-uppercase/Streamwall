@@ -76,6 +76,9 @@ const LinkProtectPage = lazy(() =>
 const SetupPage = lazy(() =>
   import('./pages/SetupPage').then((m) => ({ default: m.SetupPage }))
 );
+const TvPage = lazy(() =>
+  import('./pages/TvPage').then((m) => ({ default: m.TvPage }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -142,6 +145,7 @@ function RequireAdmin({ children }: { children: React.ReactNode }) {
 const FALLBACK_FOOTER_LINKS: MenuLinkConfig[] = [
   { id: 'f_cat', label: 'Catalogue', path: '/catalogue', icon: 'layout-grid', exact: false, enabled: true, desktop: true, mobile: true, footer: true, order: 30, authRule: 'all' },
   { id: 'f_pinoy', label: 'Pinoy', path: '/pinoy', icon: 'film', exact: false, enabled: true, desktop: true, mobile: true, footer: true, order: 40, authRule: 'all' },
+  { id: 'f_tv', label: 'TV', path: '/tv', icon: 'tv', exact: false, enabled: true, desktop: true, mobile: true, footer: true, order: 45, authRule: 'all' },
   { id: 'f_sug', label: 'Suggestion', path: '/suggestion', icon: 'sparkles', exact: false, enabled: true, desktop: true, mobile: true, footer: true, order: 50, authRule: 'all' },
   { id: 'f_req', label: 'Demandes', path: '/demandes', icon: 'message-square', exact: false, enabled: true, desktop: false, mobile: false, footer: true, order: 60, authRule: 'all' },
   { id: 'f_pro', label: 'Devenir Pro', path: '/abonnement', icon: 'crown', exact: false, enabled: true, desktop: true, mobile: false, footer: true, order: 70, authRule: 'pro_offers' },
@@ -198,6 +202,7 @@ function AppShell() {
             <Route path="/catalogue" element={<CataloguePage />} />
             <Route path="/pinoy" element={<PinoyCataloguePage />} />
             <Route path="/pinoy/:slug" element={<PinoyDetailPage />} />
+            <Route path="/tv" element={<TvPage />} />
             <Route path="/c/:slug" element={<CustomCataloguePage />} />
             <Route path="/c/:slug/:itemKey" element={<CustomDetailPage />} />
             <Route path="/suggestion" element={<SuggestionPage />} />

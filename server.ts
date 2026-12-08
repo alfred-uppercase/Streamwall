@@ -284,11 +284,25 @@ import {
   listCustomModules,
   resetSiteNavigation,
   syncPinoyModuleFromSettings,
+  syncTvNavigationMenu,
   toPublicCustomModule,
   updateSiteNavigation,
   upsertCustomModule,
   validateCustomModuleDraft,
 } from './src/server/customModulesStore.ts';
+import {
+  assertSafePublicOutboundUrl,
+  getHydratedTvUserState,
+  getTvAdminConfig,
+  getTvDataset,
+  getTvPublicConfig,
+  getTvPublicMeta,
+  queryTvChannels,
+  recordTvRecent,
+  toggleTvFavorite,
+  updateTvAdminConfig,
+  validateExternalTvUrl,
+} from './src/server/tvStore.ts';
 import {
   BUILTIN_LAST_SERIES_ID,
   MAX_HOME_SECTIONS,
@@ -9424,6 +9438,305 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
     res.json({ ok: true });
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // LIVE TV (IPTV-ORG + CUSTOM M3U) ROUTES
+  // ─────────────────────────────────────────────────────────────────────────
+  function rewriteM3u8Playlist(body: string, baseUrl: string, refQuery: string): string {
+    const toProxyUrl = (rawRef: string): string => {
+      try {
+        const resolved = new URL(rawRef, baseUrl);
+        if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return rawRef;
+        return `/api/tv/stream-proxy?url=${encodeURIComponent(resolved.toString())}${refQuery}`;
+      } catch {
+        return rawRef;
+      }
+    };
+
+    return body
+      .split(/\r?\n/)
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+        if (trimmed.startsWith('#')) {
+          return line.replace(/URI="([^"]+)"/gi, (_m, uri: string) => {
+            return `URI="${toProxyUrl(uri)}"`;
+          });
+        }
+        return toProxyUrl(trimmed);
+      })
+      .join('\n');
+  }
+
+  app.get('/api/tv/meta', async (req, res) => {
+    const cfg = getTvPublicConfig();
+    if (!cfg.allowGuestAccess) {
+      const auth = await resolveAuth(req).catch(() => null);
+      if (!auth) {
+        res.status(401).json({ error: 'Connexion requise pour accéder à la TV en direct.' });
+        return;
+      }
+    }
+    const country = typeof req.query.country === 'string' ? req.query.country : undefined;
+    const meta = await getTvPublicMeta(country);
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.json(meta);
+  });
+
+  app.get('/api/tv/channels', async (req, res) => {
+    const cfg = getTvPublicConfig();
+    if (!cfg.allowGuestAccess) {
+      const auth = await resolveAuth(req).catch(() => null);
+      if (!auth) {
+        res.status(401).json({ error: 'Connexion requise pour accéder aux chaînes TV.' });
+        return;
+      }
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 100) : '';
+    const country = typeof req.query.country === 'string' ? req.query.country.slice(0, 12) : cfg.defaultCountry;
+    const category = typeof req.query.category === 'string' ? req.query.category.slice(0, 40) : 'all';
+    const idsRaw = typeof req.query.ids === 'string' ? req.query.ids : '';
+    const ids = idsRaw
+      ? idsRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 200)
+      : undefined;
+    const page = Number(req.query.page ?? 1);
+    const limit = Number(req.query.limit ?? 60);
+
+    const payload = await queryTvChannels({ q, country, category, ids, page, limit });
+    res.json(payload);
+  });
+
+  app.get('/api/tv/state', async (req, res) => {
+    const auth = await resolveAuth(req).catch(() => null);
+    if (!auth) {
+      res.json({
+        favoriteIds: [],
+        recentIds: [],
+        favoriteChannels: [],
+        recentChannels: [],
+      });
+      return;
+    }
+    const state = await getHydratedTvUserState(auth.user.id);
+    res.json(state);
+  });
+
+  app.post('/api/tv/favorite', async (req, res) => {
+    const auth = await resolveAuth(req).catch(() => null);
+    if (!auth) {
+      res.status(401).json({ error: 'Connexion requise pour enregistrer vos favoris TV sur votre compte.' });
+      return;
+    }
+    const channelId = typeof req.body?.channelId === 'string' ? req.body.channelId.trim() : '';
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de chaîne manquant.' });
+      return;
+    }
+    const result = toggleTvFavorite(auth.user.id, channelId);
+    res.json(result);
+  });
+
+  app.post('/api/tv/recent', async (req, res) => {
+    const auth = await resolveAuth(req).catch(() => null);
+    if (!auth) {
+      res.json({ ok: true, guest: true, recentIds: [] });
+      return;
+    }
+    const channelId = typeof req.body?.channelId === 'string' ? req.body.channelId.trim() : '';
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de chaîne manquant.' });
+      return;
+    }
+    const recentIds = recordTvRecent(auth.user.id, channelId);
+    res.json({ ok: true, recentIds });
+  });
+
+  app.get('/api/tv/stream-proxy', async (req, res) => {
+    const ip = getClientIp(req);
+    const rl = consumeRateLimit(`tv_proxy:${ip}`, 360, 60_000);
+    if (!rl.allowed) {
+      res.status(429).json({ error: 'Trop de requêtes sur le relais TV.' });
+      return;
+    }
+
+    const cfg = getTvAdminConfig();
+    if (!cfg.enabled || !cfg.allowStreamProxy) {
+      res.status(403).json({ error: 'Le relais de flux TV est désactivé.' });
+      return;
+    }
+    if (!cfg.allowGuestAccess) {
+      const auth = await resolveAuth(req).catch(() => null);
+      if (!auth) {
+        res.status(401).json({ error: 'Connexion requise pour lire ce flux TV.' });
+        return;
+      }
+    }
+
+    const rawTarget = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!rawTarget) {
+      res.status(400).json({ error: 'Paramètre url manquant.' });
+      return;
+    }
+
+    const refParam = typeof req.query.ref === 'string' ? req.query.ref.trim() : '';
+    const refCheck = refParam ? validateExternalTvUrl(refParam, { allowEmpty: true }) : null;
+    const safeReferer = refCheck && refCheck.ok && refCheck.url ? refCheck.url : '';
+    const refQuery = safeReferer ? `&ref=${encodeURIComponent(safeReferer)}` : '';
+
+    try {
+      let currentUrl = (await assertSafePublicOutboundUrl(rawTarget)).toString();
+      let upstream: globalThis.Response | null = null;
+      for (let hop = 0; hop < 4; hop++) {
+        const headers: Record<string, string> = {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: '*/*',
+        };
+        if (safeReferer) headers.Referer = safeReferer;
+
+        const resp = await fetch(currentUrl, {
+          method: 'GET',
+          headers,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(15_000),
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) {
+            upstream = resp;
+            break;
+          }
+          const nextResolved = new URL(loc, currentUrl).toString();
+          currentUrl = (await assertSafePublicOutboundUrl(nextResolved)).toString();
+          continue;
+        }
+        upstream = resp;
+        break;
+      }
+
+      if (!upstream) {
+        res.status(502).json({ error: 'Redirection invalide sur le flux TV.' });
+        return;
+      }
+
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: `Flux TV indisponible (${upstream.status}).` });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const isPlaylist =
+        currentUrl.toLowerCase().includes('.m3u8') ||
+        contentType.includes('mpegurl') ||
+        contentType.includes('m3u');
+
+      res.setHeader('Cache-Control', 'no-store');
+      if (isPlaylist) {
+        const text = await upstream.text();
+        if (text.length > 2 * 1024 * 1024) {
+          res.status(502).json({ error: 'Playlist HLS trop volumineuse.' });
+          return;
+        }
+        const rewritten = rewriteM3u8Playlist(text, currentUrl, refQuery);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.status(200).send(rewritten);
+        return;
+      }
+
+      const lenHeader = Number(upstream.headers.get('content-length') || 0);
+      if (Number.isFinite(lenHeader) && lenHeader > 30 * 1024 * 1024) {
+        res.status(502).json({ error: 'Segment vidéo trop volumineux.' });
+        return;
+      }
+      const arrBuf = await upstream.arrayBuffer();
+      if (arrBuf.byteLength > 30 * 1024 * 1024) {
+        res.status(502).json({ error: 'Segment vidéo trop volumineux.' });
+        return;
+      }
+      res.setHeader('Content-Type', contentType || 'video/mp2t');
+      res.status(200).send(Buffer.from(arrBuf));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erreur de lecture du flux TV.';
+      res.status(msg.includes('bloquée') || msg.includes('invalide') ? 400 : 502).json({
+        error: msg,
+      });
+    }
+  });
+
+  app.get('/api/admin/tv', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const config = getTvAdminConfig();
+    const dataset = await getTvDataset(false);
+    const nav = getSiteNavigation();
+    const navItem =
+      nav.items.find((i) => i.id === 'nav_tv' || i.systemKey === 'tv' || i.path === '/tv') ?? null;
+    res.json({
+      config,
+      navItem,
+      stats: {
+        totalChannels: dataset.channels.length,
+        countriesCount: dataset.countries.length,
+        categoriesCount: dataset.categories.length,
+        sourceStatus: dataset.sourceStatus,
+        lastUpdatedAt: dataset.fetchedAt,
+        error: dataset.error ?? null,
+      },
+    });
+  });
+
+  app.put('/api/admin/tv', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const outcome = updateTvAdminConfig(body);
+    if (!outcome.ok) {
+      res.status(400).json({ error: outcome.error });
+      return;
+    }
+    const navigation =
+      body.syncMenu === false
+        ? getSiteNavigation()
+        : syncTvNavigationMenu({
+            enabled: outcome.config.enabled,
+            label: outcome.config.menuLabel,
+          });
+    const dataset = await getTvDataset(false);
+    res.json({
+      config: outcome.config,
+      navigation,
+      stats: {
+        totalChannels: dataset.channels.length,
+        countriesCount: dataset.countries.length,
+        categoriesCount: dataset.categories.length,
+        sourceStatus: dataset.sourceStatus,
+        lastUpdatedAt: dataset.fetchedAt,
+        error: dataset.error ?? null,
+      },
+    });
+  });
+
+  app.post('/api/admin/tv/refresh', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const dataset = await getTvDataset(true);
+    res.json({
+      ok: dataset.sourceStatus === 'live',
+      stats: {
+        totalChannels: dataset.channels.length,
+        countriesCount: dataset.countries.length,
+        categoriesCount: dataset.categories.length,
+        sourceStatus: dataset.sourceStatus,
+        lastUpdatedAt: dataset.fetchedAt,
+        error: dataset.error ?? null,
+      },
+    });
   });
 
   // Non-blocking boot hydration from Supabase so an unhealthy Supabase instance never delays server startup

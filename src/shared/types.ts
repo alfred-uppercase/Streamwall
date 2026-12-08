@@ -1057,6 +1057,7 @@ export interface SiteNavigationConfig {
   items: MenuLinkConfig[];
   updatedAt: string;
   communityNavRemoved?: boolean;
+  tvNavSeeded?: boolean;
 }
 
 export interface CustomApiSortOption {
@@ -1330,3 +1331,93 @@ export interface AdminSetupChecklist {
   items: AdminSetupChecklistItem[];
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// LIVE TV / IPTV-ORG TYPES
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type TvSourceMode = 'iptv_org' | 'custom_m3u' | 'combined';
+
+export interface TvStreamSource {
+  url: string;
+  quality: string | null;
+  feed: string | null;
+  referrer: string | null;
+  userAgent: string | null;
+  isHttps: boolean;
+}
+
+export interface TvChannel {
+  id: string;
+  name: string;
+  country: string;
+  countryName: string;
+  countryFlag: string;
+  categories: string[];
+  logo: string | null;
+  network: string | null;
+  website: string | null;
+  streams: TvStreamSource[];
+}
+
+export interface TvCountryOption {
+  code: string;
+  name: string;
+  flag: string;
+  count: number;
+}
+
+export interface TvCategoryOption {
+  id: string;
+  label: string;
+  count: number;
+}
+
+export interface TvAdminConfig {
+  enabled: boolean;
+  menuLabel: string;
+  defaultCountry: string;
+  sourceMode: TvSourceMode;
+  customM3uUrl: string;
+  hideNsfw: boolean;
+  allowGuestAccess: boolean;
+  allowStreamProxy: boolean;
+  updatedAt: string;
+}
+
+export interface TvPublicConfig {
+  enabled: boolean;
+  menuLabel: string;
+  defaultCountry: string;
+  sourceMode: TvSourceMode;
+  allowGuestAccess: boolean;
+  allowStreamProxy: boolean;
+}
+
+export interface TvPublicMetaResponse {
+  config: TvPublicConfig;
+  countries: TvCountryOption[];
+  categories: TvCategoryOption[];
+  totalChannels: number;
+  sourceStatus: 'live' | 'stale' | 'unconfigured' | 'error';
+  lastUpdatedAt: string | null;
+  error?: string;
+}
+
+export interface TvChannelsResponse {
+  enabled: boolean;
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  channels: TvChannel[];
+  categories: TvCategoryOption[];
+  sourceStatus: 'live' | 'stale' | 'unconfigured' | 'error';
+  lastUpdatedAt: string | null;
+}
+
+export interface TvUserStateResponse {
+  favoriteIds: string[];
+  recentIds: string[];
+  favoriteChannels: TvChannel[];
+  recentChannels: TvChannel[];
+}

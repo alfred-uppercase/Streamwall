@@ -65,6 +65,10 @@ import type {
   SupabaseAdminConfig,
   SupabaseTestReport,
   TmdbSearchSuggestion,
+  TvAdminConfig,
+  TvChannelsResponse,
+  TvPublicMetaResponse,
+  TvUserStateResponse,
   UserProfile,
   UserSubscription,
   UserThemePreference,
@@ -1188,6 +1192,81 @@ export const api = {
     apiRequest<{ ok: boolean }>(`/api/admin/requests/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  // Live TV (IPTV-org)
+  tvMeta: (country?: string) => {
+    const qs = country ? `?country=${encodeURIComponent(country)}` : '';
+    return apiRequest<TvPublicMetaResponse>(`/api/tv/meta${qs}`);
+  },
+  tvChannels: (params: {
+    q?: string;
+    country?: string;
+    category?: string;
+    ids?: string[];
+    page?: number;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    if (params.q) p.set('q', params.q);
+    if (params.country) p.set('country', params.country);
+    if (params.category) p.set('category', params.category);
+    if (params.ids && params.ids.length > 0) p.set('ids', params.ids.join(','));
+    if (params.page) p.set('page', String(params.page));
+    if (params.limit) p.set('limit', String(params.limit));
+    return apiRequest<TvChannelsResponse>(`/api/tv/channels?${p.toString()}`);
+  },
+  tvState: () => apiRequest<TvUserStateResponse>('/api/tv/state'),
+  tvToggleFavorite: (channelId: string) =>
+    apiRequest<{ isFavorite: boolean; favoriteIds: string[] }>('/api/tv/favorite', {
+      method: 'POST',
+      body: JSON.stringify({ channelId }),
+    }),
+  tvRecordRecent: (channelId: string) =>
+    apiRequest<{ ok: boolean; recentIds: string[] }>('/api/tv/recent', {
+      method: 'POST',
+      body: JSON.stringify({ channelId }),
+    }),
+  adminTv: () =>
+    apiRequest<{
+      config: TvAdminConfig;
+      navItem: import('../shared/types').MenuLinkConfig | null;
+      stats: {
+        totalChannels: number;
+        countriesCount: number;
+        categoriesCount: number;
+        sourceStatus: 'live' | 'stale' | 'unconfigured' | 'error';
+        lastUpdatedAt: string | null;
+        error: string | null;
+      };
+    }>('/api/admin/tv'),
+  adminSaveTv: (payload: Partial<TvAdminConfig> & { syncMenu?: boolean }) =>
+    apiRequest<{
+      config: TvAdminConfig;
+      navigation: SiteNavigationConfig;
+      stats: {
+        totalChannels: number;
+        countriesCount: number;
+        categoriesCount: number;
+        sourceStatus: 'live' | 'stale' | 'unconfigured' | 'error';
+        lastUpdatedAt: string | null;
+        error: string | null;
+      };
+    }>('/api/admin/tv', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  adminRefreshTv: () =>
+    apiRequest<{
+      ok: boolean;
+      stats: {
+        totalChannels: number;
+        countriesCount: number;
+        categoriesCount: number;
+        sourceStatus: 'live' | 'stale' | 'unconfigured' | 'error';
+        lastUpdatedAt: string | null;
+        error: string | null;
+      };
+    }>('/api/admin/tv/refresh', { method: 'POST' }),
 };
 
 interface AuthContextValue {

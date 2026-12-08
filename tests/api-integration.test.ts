@@ -3877,4 +3877,236 @@ test('Autonomous First-Run Setup Wizard, One-Time Lock, Admin Checklist Bubbles,
   }
 });
 
+test('Live TV (IPTV-org) API serves channels, syncs editable TV navigation menu, persists favorites/recent, and blocks SSRF', async () => {
+  const { clearTvCache, createDefaultTvConfig, updateTvAdminConfig } = await import(
+    '../src/server/tvStore.ts'
+  );
+  const { resetSiteNavigation } = await import('../src/server/customModulesStore.ts');
+
+  clearTvCache();
+  updateTvAdminConfig(createDefaultTvConfig());
+  resetSiteNavigation();
+
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const memberAuth = (await memberLogin.json()) as { token: string };
+
+  // 1. Default navigation exposes editable /tv menu item
+  const navRes = await fetch(`${baseUrl}/api/site/navigation`);
+  assert.equal(navRes.status, 200);
+  const navJson = (await navRes.json()) as {
+    items: Array<{ id: string; label: string; path: string; enabled: boolean }>;
+  };
+  const tvMenuItem = navJson.items.find((i) => i.id === 'nav_tv' || i.path === '/tv');
+  assert.ok(tvMenuItem);
+  assert.equal(tvMenuItem.label, 'TV');
+  assert.equal(tvMenuItem.enabled, true);
+
+  // 2. Non-admin cannot access or modify /api/admin/tv
+  const memberAdminTv = await fetch(`${baseUrl}/api/admin/tv`, {
+    headers: { Authorization: `Bearer ${memberAuth.token}` },
+  });
+  assert.equal(memberAdminTv.status, 403);
+
+  // 3. SSRF checks: reject internal M3U URLs & internal proxy targets
+  const ssrfM3u = await fetch(`${baseUrl}/api/admin/tv`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({
+      sourceMode: 'custom_m3u',
+      customM3uUrl: 'http://127.0.0.1:8080/internal.m3u',
+    }),
+  });
+  assert.equal(ssrfM3u.status, 400);
+
+  const ssrfProxy = await fetch(
+    `${baseUrl}/api/tv/stream-proxy?url=${encodeURIComponent('http://169.254.169.254/latest/meta-data')}`
+  );
+  assert.equal(ssrfProxy.status, 400);
+
+  // 4. Mock iptv-org JSON API upstream responses & test full pipeline
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (target === 'https://iptv-org.github.io/api/channels.json') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'Mangas.fr',
+            name: 'Mangas',
+            country: 'FR',
+            categories: ['animation'],
+            is_nsfw: false,
+            closed: null,
+          },
+          {
+            id: 'ADNTVPlus.fr',
+            name: 'ADN TV+',
+            country: 'FR',
+            categories: ['animation'],
+            is_nsfw: false,
+            closed: null,
+          },
+          {
+            id: 'France24.fr',
+            name: 'France 24',
+            country: 'FR',
+            categories: ['news'],
+            is_nsfw: false,
+            closed: null,
+          },
+          {
+            id: 'NSFW.fr',
+            name: 'Hidden Adult',
+            country: 'FR',
+            categories: ['xxx'],
+            is_nsfw: true,
+            closed: null,
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (target === 'https://iptv-org.github.io/api/streams.json') {
+      return new Response(
+        JSON.stringify([
+          { channel: 'Mangas.fr', url: 'https://cdn.example.com/mangas.m3u8', quality: '1080p' },
+          { channel: 'ADNTVPlus.fr', url: 'https://cdn.example.com/adn.m3u8', quality: '720p' },
+          { channel: 'France24.fr', url: 'https://cdn.example.com/f24.m3u8', quality: '1080p' },
+          { channel: 'NSFW.fr', url: 'https://cdn.example.com/nsfw.m3u8' },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (target === 'https://iptv-org.github.io/api/logos.json') {
+      return new Response(
+        JSON.stringify([
+          { channel: 'Mangas.fr', url: 'https://logos.example.com/mangas.png' },
+          { channel: 'ADNTVPlus.fr', url: 'https://logos.example.com/adn.png' },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (target === 'https://iptv-org.github.io/api/countries.json') {
+      return new Response(
+        JSON.stringify([{ code: 'FR', name: 'France', flag: '🇫🇷' }]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (target === 'https://iptv-org.github.io/api/categories.json') {
+      return new Response(
+        JSON.stringify([
+          { id: 'animation', name: 'Animation' },
+          { id: 'news', name: 'News' },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const refreshRes = await realFetch(`${baseUrl}/api/admin/tv/refresh`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    });
+    assert.equal(refreshRes.status, 200);
+    const refreshJson = (await refreshRes.json()) as {
+      ok: boolean;
+      stats: { totalChannels: number };
+    };
+    assert.equal(refreshJson.ok, true);
+    assert.equal(refreshJson.stats.totalChannels, 3);
+
+    const metaRes = await realFetch(`${baseUrl}/api/tv/meta?country=FR`);
+    assert.equal(metaRes.status, 200);
+    const metaJson = (await metaRes.json()) as {
+      countries: Array<{ code: string; count: number }>;
+      categories: Array<{ id: string; label: string; count: number }>;
+    };
+    assert.equal(metaJson.countries[0]?.code, 'FR');
+    assert.equal(metaJson.countries[0]?.count, 3);
+    assert.ok(metaJson.categories.some((c) => c.id === 'animation' && c.label === 'Animation'));
+
+    const animChannelsRes = await realFetch(
+      `${baseUrl}/api/tv/channels?country=FR&category=animation`
+    );
+    assert.equal(animChannelsRes.status, 200);
+    const animChannels = (await animChannelsRes.json()) as {
+      total: number;
+      channels: Array<{ id: string; name: string }>;
+    };
+    assert.equal(animChannels.total, 2);
+
+    // Member favorite + recent tracking
+    const favRes = await realFetch(`${baseUrl}/api/tv/favorite`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberAuth.token}`,
+      },
+      body: JSON.stringify({ channelId: 'Mangas.fr' }),
+    });
+    assert.equal(favRes.status, 200);
+
+    const recentRes = await realFetch(`${baseUrl}/api/tv/recent`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberAuth.token}`,
+      },
+      body: JSON.stringify({ channelId: 'Mangas.fr' }),
+    });
+    assert.equal(recentRes.status, 200);
+
+    const stateRes = await realFetch(`${baseUrl}/api/tv/state`, {
+      headers: { Authorization: `Bearer ${memberAuth.token}` },
+    });
+    assert.equal(stateRes.status, 200);
+    const stateJson = (await stateRes.json()) as {
+      favoriteIds: string[];
+      recentIds: string[];
+      recentChannels: Array<{ name: string }>;
+    };
+    assert.deepEqual(stateJson.favoriteIds, ['Mangas.fr']);
+    assert.deepEqual(stateJson.recentIds, ['Mangas.fr']);
+    assert.equal(stateJson.recentChannels[0]?.name, 'Mangas');
+
+    // Admin renames menu label via /api/admin/tv and syncs navigation
+    const renameTvRes = await realFetch(`${baseUrl}/api/admin/tv`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ menuLabel: 'TV Direct' }),
+    });
+    assert.equal(renameTvRes.status, 200);
+    const navAfterRename = (await (await realFetch(`${baseUrl}/api/site/navigation`)).json()) as {
+      items: Array<{ id: string; label: string }>;
+    };
+    assert.equal(navAfterRename.items.find((i) => i.id === 'nav_tv')?.label, 'TV Direct');
+  } finally {
+    globalThis.fetch = realFetch;
+    updateTvAdminConfig(createDefaultTvConfig());
+    resetSiteNavigation();
+    clearTvCache();
+  }
+});
 
