@@ -36,6 +36,11 @@ import {
   toggleElementFullscreen,
   unlockScreenOrientation,
 } from '../lib/orientation';
+import {
+  SmartlinkButtonCounter,
+  SmartlinkInlineNotice,
+  useSmartlinkGate,
+} from '../lib/smartlink';
 
 const FALLBACK_CINEMA_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1794922115112.jpg';
 
@@ -135,6 +140,7 @@ export function CustomDetailPage() {
   const { slug = '', itemKey = '' } = useParams<{ slug: string; itemKey: string }>();
   const { user, loading: authLoading, isMember, isAdmin, isPro } = useAuth();
   const canDownload = isAdmin || isPro;
+  const smartlinkGate = useSmartlinkGate(`custom:${slug}:${itemKey}`);
 
   const [posterFailed, setPosterFailed] = useState(false);
   const [galleryHeroFailed, setGalleryHeroFailed] = useState(false);
@@ -446,22 +452,29 @@ export function CustomDetailPage() {
               {activePlayer && (
                 <button
                   type="button"
-                  onClick={() => {
-                    api.recordPlayEvent({
-                      itemType: 'custom',
-                      itemId: String(item.id),
-                      slug: item.routeKey,
-                      moduleSlug: slug,
-                      title: item.titre,
-                      poster: item.poster,
-                    });
-                    setSelectedPlayerIdx(0);
-                    setPlayerModalOpen(true);
-                  }}
+                  onClick={() =>
+                    smartlinkGate.handleWatchAttempt(() => {
+                      api.recordPlayEvent({
+                        itemType: 'custom',
+                        itemId: String(item.id),
+                        slug: item.routeKey,
+                        moduleSlug: slug,
+                        title: item.titre,
+                        poster: item.poster,
+                      });
+                      setSelectedPlayerIdx(0);
+                      setPlayerModalOpen(true);
+                    })
+                  }
                   className="inline-flex items-center gap-2 rounded-lg bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
                 >
                   <Play className="size-4 fill-current" />
-                  <span>Regarder maintenant</span>
+                  <span>
+                    {smartlinkGate.step === '2/2' && smartlinkGate.smartlink?.secondClickLabel
+                      ? smartlinkGate.smartlink.secondClickLabel
+                      : 'Regarder maintenant'}
+                  </span>
+                  <SmartlinkButtonCounter step={smartlinkGate.step} inverted />
                 </button>
               )}
 
@@ -478,6 +491,12 @@ export function CustomDetailPage() {
                 </button>
               )}
             </div>
+
+            <SmartlinkInlineNotice
+              smartlink={smartlinkGate.smartlink}
+              unlocked={smartlinkGate.unlocked}
+              armedNotice={smartlinkGate.armedNotice}
+            />
           </div>
         </div>
       </section>
@@ -494,10 +513,12 @@ export function CustomDetailPage() {
                 <button
                   key={`${pl.provider}-${idx}`}
                   type="button"
-                  onClick={() => {
-                    setSelectedPlayerIdx(idx);
-                    setPlayerModalOpen(true);
-                  }}
+                  onClick={() =>
+                    smartlinkGate.handleWatchAttempt(() => {
+                      setSelectedPlayerIdx(idx);
+                      setPlayerModalOpen(true);
+                    })
+                  }
                   className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
                 >
                   <Server className="size-3.5 text-primary" />
@@ -507,6 +528,7 @@ export function CustomDetailPage() {
                       ({[pl.quality, pl.language].filter(Boolean).join(' · ')})
                     </span>
                   )}
+                  <SmartlinkButtonCounter step={smartlinkGate.step} />
                 </button>
               ))}
             </div>

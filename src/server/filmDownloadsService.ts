@@ -25,6 +25,10 @@ export function clearFilmDownloadsCache(): void {
   filmDownloadsCache.clear();
 }
 
+export function getFilmDownloadsCacheSize(): number {
+  return filmDownloadsCache.size;
+}
+
 export function sanitizeFilmDownloadMessage(raw: unknown): string {
   if (typeof raw !== 'string') return DEFAULT_FILM_DOWNLOAD_MESSAGE;
   const cleaned = raw

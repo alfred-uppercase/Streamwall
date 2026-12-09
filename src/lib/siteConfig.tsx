@@ -31,7 +31,8 @@ export function SiteConfigProvider({ children }: { children: React.ReactNode }) 
   const siteQuery = useQuery({
     queryKey: ['site-config'],
     queryFn: () => api.siteConfig(),
-    staleTime: 60_000,
+    staleTime: 15_000,
+    refetchOnWindowFocus: true,
   });
 
   const config = siteQuery.data ?? DEFAULT_SITE_CONFIG;

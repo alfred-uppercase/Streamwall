@@ -36,6 +36,11 @@ import {
   toggleElementFullscreen,
   unlockScreenOrientation,
 } from '../lib/orientation';
+import {
+  SmartlinkButtonCounter,
+  SmartlinkInlineNotice,
+  useSmartlinkGate,
+} from '../lib/smartlink';
 
 const FALLBACK_CINEMA_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1794922115112.jpg';
 
@@ -126,6 +131,7 @@ const SimilarPinoyCard = memo(function SimilarPinoyCard({
 export function PinoyDetailPage() {
   const { slug = '' } = useParams<{ slug: string }>();
   const { user, loading: authLoading, isMember, isAdmin, isPro } = useAuth();
+  const smartlinkGate = useSmartlinkGate(`pinoy:${slug}`);
   const [posterFailed, setPosterFailed] = useState(false);
   const [galleryHeroFailed, setGalleryHeroFailed] = useState(false);
   const [posterHeroFailed, setPosterHeroFailed] = useState(false);
@@ -447,21 +453,28 @@ export function PinoyDetailPage() {
               {activePlayer && (
                 <button
                   type="button"
-                  onClick={() => {
-                    api.recordPlayEvent({
-                      itemType: 'pinoy',
-                      itemId: String(film.id),
-                      slug: film.slug,
-                      title: film.titre,
-                      poster: film.poster,
-                    });
-                    setSelectedPlayerIdx(0);
-                    setPlayerModalOpen(true);
-                  }}
+                  onClick={() =>
+                    smartlinkGate.handleWatchAttempt(() => {
+                      api.recordPlayEvent({
+                        itemType: 'pinoy',
+                        itemId: String(film.id),
+                        slug: film.slug,
+                        title: film.titre,
+                        poster: film.poster,
+                      });
+                      setSelectedPlayerIdx(0);
+                      setPlayerModalOpen(true);
+                    })
+                  }
                   className="inline-flex items-center gap-2 rounded-lg bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
                 >
                   <Play className="size-4 fill-current" />
-                  <span>Regarder maintenant</span>
+                  <span>
+                    {smartlinkGate.step === '2/2' && smartlinkGate.smartlink?.secondClickLabel
+                      ? smartlinkGate.smartlink.secondClickLabel
+                      : 'Regarder maintenant'}
+                  </span>
+                  <SmartlinkButtonCounter step={smartlinkGate.step} inverted />
                 </button>
               )}
 
@@ -478,6 +491,12 @@ export function PinoyDetailPage() {
                 </button>
               )}
             </div>
+
+            <SmartlinkInlineNotice
+              smartlink={smartlinkGate.smartlink}
+              unlocked={smartlinkGate.unlocked}
+              armedNotice={smartlinkGate.armedNotice}
+            />
           </div>
         </div>
       </section>
@@ -494,17 +513,19 @@ export function PinoyDetailPage() {
                 <button
                   key={`${pl.provider}-${idx}`}
                   type="button"
-                  onClick={() => {
-                    api.recordPlayEvent({
-                      itemType: 'pinoy',
-                      itemId: String(film.id),
-                      slug: film.slug,
-                      title: film.titre,
-                      poster: film.poster,
-                    });
-                    setSelectedPlayerIdx(idx);
-                    setPlayerModalOpen(true);
-                  }}
+                  onClick={() =>
+                    smartlinkGate.handleWatchAttempt(() => {
+                      api.recordPlayEvent({
+                        itemType: 'pinoy',
+                        itemId: String(film.id),
+                        slug: film.slug,
+                        title: film.titre,
+                        poster: film.poster,
+                      });
+                      setSelectedPlayerIdx(idx);
+                      setPlayerModalOpen(true);
+                    })
+                  }
                   className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
                 >
                   <Server className="size-3.5 text-primary" />
@@ -514,6 +535,7 @@ export function PinoyDetailPage() {
                       ({[pl.quality, pl.language].filter(Boolean).join(' · ')})
                     </span>
                   )}
+                  <SmartlinkButtonCounter step={smartlinkGate.step} />
                 </button>
               ))}
             </div>

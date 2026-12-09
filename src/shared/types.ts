@@ -425,6 +425,7 @@ export interface SiteConfig {
   setupRequired?: boolean;
   runtimeMode?: RuntimeMode;
   inspectRedirectUrl?: string;
+  cacheVersion?: string;
 }
 
 export interface NotificationRecord {
@@ -1421,3 +1422,78 @@ export interface TvUserStateResponse {
   favoriteChannels: TvChannel[];
   recentChannels: TvChannel[];
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ADS INJECTION (<head> / </body>), SMARTLINK & CACHE MANAGEMENT
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type AdsAudienceRule =
+  | 'guests'
+  | 'free'
+  | 'guests_and_free'
+  | 'all_except_pro'
+  | 'all';
+
+export type SmartlinkTriggerMode = 'per_item' | 'cooldown_minutes' | 'per_session';
+
+export interface SmartlinkConfig {
+  enabled: boolean;
+  url: string;
+  audience: AdsAudienceRule;
+  triggerMode: SmartlinkTriggerMode;
+  cooldownMinutes: number;
+  noticeTitle: string;
+  noticeMessage: string;
+  firstClickLabel: string;
+  secondClickLabel: string;
+  openInNewTab: boolean;
+}
+
+export interface AdsConfig {
+  enabled: boolean;
+  excludeAdminRoutes: boolean;
+  audience: AdsAudienceRule;
+  headEnabled: boolean;
+  headCode: string;
+  bodyEnabled: boolean;
+  bodyCode: string;
+  smartlink: SmartlinkConfig;
+  updatedAt: string;
+}
+
+export interface PublicAdsConfig {
+  enabled: boolean;
+  excludeAdminRoutes: boolean;
+  headEnabled: boolean;
+  headCode: string;
+  bodyEnabled: boolean;
+  bodyCode: string;
+  smartlink: SmartlinkConfig | null;
+  updatedAt: string;
+}
+
+export type CachePurgeScope =
+  | 'all'
+  | 'catalog'
+  | 'tv'
+  | 'custom_apis'
+  | 'tmdb_home'
+  | 'client_only';
+
+export interface CacheScopeStat {
+  key: 'catalog' | 'tv' | 'custom_apis' | 'tmdb_home' | 'supabase';
+  label: string;
+  description: string;
+  entriesCount: number;
+}
+
+export interface CacheStatsResponse {
+  version: string;
+  purgeCount: number;
+  lastPurgedAt: string | null;
+  lastPurgedScope: CachePurgeScope | null;
+  lastReason: string | null;
+  totalEntries: number;
+  scopes: CacheScopeStat[];
+}
+

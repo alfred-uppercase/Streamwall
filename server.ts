@@ -57,10 +57,12 @@ import {
   buildFallbackDetail,
 } from './src/server/fallbackData.ts';
 import {
+  clearAllSbCaches,
   configureRuntimeSupabase,
   createAdminClient,
   createAnonClient,
   getRuntimeSupabaseSummary,
+  getSbCacheSize,
   hydrateCoreSettingsFromSupabase,
   invalidateSbAdminOverviewCache,
   invalidateSbCommentsCache,
@@ -86,6 +88,7 @@ import {
   fetchPinoyDetail,
   fetchPinoyFacets,
   fetchPinoyList,
+  getPinoyCacheSize,
   resolvePinoyPlayerUrl,
   sanitizePinoyDownloadMessage,
   validatePinoyApiUrl,
@@ -110,7 +113,7 @@ import {
   stripDangerousText,
   verifyCaptchaChallenge,
 } from './src/server/security.ts';
-import { clearTmdbCache, enrichDetailWithTmdb } from './src/server/tmdbService.ts';
+import { clearTmdbCache, enrichDetailWithTmdb, getTmdbCacheSize } from './src/server/tmdbService.ts';
 import {
   EMAIL_TEMPLATE_KEYS,
   clearMailLogs,
@@ -292,8 +295,10 @@ import {
 } from './src/server/customModulesStore.ts';
 import {
   assertSafePublicOutboundUrl,
+  clearTvCache,
   getHydratedTvUserState,
   getTvAdminConfig,
+  getTvCacheSize,
   getTvDataset,
   getTvPublicConfig,
   getTvPublicMeta,
@@ -318,6 +323,7 @@ import {
 import {
   clearHomeSectionApiCache,
   fetchHomeSectionApiItems,
+  getHomeSectionApiCacheSize,
   testHomeSectionApiConfig,
 } from './src/server/homeSectionsService.ts';
 import {
@@ -325,6 +331,7 @@ import {
   fetchCustomDetail,
   fetchCustomFacets,
   fetchCustomList,
+  getCustomApiCacheSize,
   resolveCustomPlayerUrl,
   testCustomModuleConfig,
 } from './src/server/customApiService.ts';
@@ -334,12 +341,21 @@ import {
   clearFilmDownloadsCache,
   fetchEpisodesDownloadsBatch,
   fetchFilmDownloads,
+  getFilmDownloadsCacheSize,
   maskFilmDownloadToken,
   sanitizeFilmDownloadMessage,
   testFilmDownloadApi,
   validateFilmDownloadApiUrl,
 } from './src/server/filmDownloadsService.ts';
 import { decryptProtectedLink } from './src/server/linkProtectService.ts';
+import { getAdsConfig, getPublicAdsConfig, updateAdsConfig } from './src/server/adsStore.ts';
+import {
+  bumpClientCacheVersion,
+  getCacheStats,
+  getCurrentCacheVersion,
+  purgeCaches,
+  registerCacheAdapter,
+} from './src/server/cacheManager.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT =
@@ -1531,6 +1547,7 @@ async function getSiteConfig(): Promise<SiteConfig> {
     setupRequired: !isSetupCompleted(),
     runtimeMode: getRuntimeMode(),
     inspectRedirectUrl: getInspectRedirectUrl(),
+    cacheVersion: getCurrentCacheVersion(),
   };
 }
 
@@ -2704,6 +2721,55 @@ function allowClientErrorReport(ip: string): boolean {
 }
 
 export async function createApiApp(): Promise<express.Express> {
+  registerCacheAdapter({
+    key: 'catalog',
+    label: 'Catalogue, Détails & Téléchargements',
+    description: 'Réponses en mémoire du catalogue, fiches films/séries, slider hero et liens protégés.',
+    getCount: () => upstreamCache.size + getFilmDownloadsCacheSize(),
+    clear: () => {
+      upstreamCache.clear();
+      clearFilmDownloadsCache();
+    },
+  });
+  registerCacheAdapter({
+    key: 'tv',
+    label: 'TV en direct (IPTV / M3U)',
+    description: 'Playlist agrégée des chaînes TV, pays, catégories et flux associés.',
+    getCount: () => getTvCacheSize(),
+    clear: () => {
+      clearTvCache();
+    },
+  });
+  registerCacheAdapter({
+    key: 'custom_apis',
+    label: 'Pinoy & APIs personnalisées',
+    description: 'Facettes, listes et fiches des modules API personnalisés et Pinoy.',
+    getCount: () => getPinoyCacheSize() + getCustomApiCacheSize(),
+    clear: () => {
+      clearPinoyCache();
+      clearCustomApiCache();
+    },
+  });
+  registerCacheAdapter({
+    key: 'tmdb_home',
+    label: 'TMDB & Sections Accueil',
+    description: 'Données enrichies TMDB (pays, casting, notes) et sections dynamiques de la page d’accueil.',
+    getCount: () => getTmdbCacheSize() + getHomeSectionApiCacheSize(),
+    clear: () => {
+      clearTmdbCache();
+      clearHomeSectionApiCache();
+    },
+  });
+  registerCacheAdapter({
+    key: 'supabase',
+    label: 'Profils & Classements Cloud',
+    description: 'Cache court terme des profils, classements, commentaires et vue administrateur.',
+    getCount: () => getSbCacheSize(),
+    clear: () => {
+      clearAllSbCaches();
+    },
+  });
+
   setActiveMembersCountProvider(() => {
     const dirCount = countActiveDirectoryUsers();
     if (isSupabaseEnabled()) {
@@ -7037,7 +7103,7 @@ export async function createApiApp(): Promise<express.Express> {
   });
 
   app.get('/api/site/navigation', (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json(getSiteNavigation());
   });
 
@@ -7055,13 +7121,16 @@ export async function createApiApp(): Promise<express.Express> {
       res.status(400).json({ error: outcome.error });
       return;
     }
+    bumpClientCacheVersion('Mise à jour des menus de navigation');
     res.json(outcome.navigation);
   });
 
   app.post('/api/admin/navigation/reset', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
-    res.json(resetSiteNavigation());
+    const reset = resetSiteNavigation();
+    bumpClientCacheVersion('Réinitialisation des menus de navigation');
+    res.json(reset);
   });
 
   app.get('/api/admin/custom-modules', async (req, res) => {
@@ -7105,6 +7174,7 @@ export async function createApiApp(): Promise<express.Express> {
       clearPinoyCache();
     }
     clearCustomApiCache(outcome.module.slug);
+    bumpClientCacheVersion(`Module personnalisé: ${outcome.module.name}`);
     res.json({ module: outcome.module, navigation: getSiteNavigation() });
   });
 
@@ -7131,6 +7201,7 @@ export async function createApiApp(): Promise<express.Express> {
       clearPinoyCache();
     }
     clearCustomApiCache(outcome.module.slug);
+    bumpClientCacheVersion(`Modification module: ${outcome.module.name}`);
     res.json({ module: outcome.module, navigation: getSiteNavigation() });
   });
 
@@ -7147,6 +7218,7 @@ export async function createApiApp(): Promise<express.Express> {
       clearPinoyCache();
     }
     clearCustomApiCache();
+    bumpClientCacheVersion(`Suppression module: ${rawSlug}`);
     res.json({ ok: true, navigation: getSiteNavigation() });
   });
 
@@ -7182,6 +7254,7 @@ export async function createApiApp(): Promise<express.Express> {
     const outcome = restoreBuiltinLastSeriesSection();
     clearHomeSectionApiCache();
     upstreamCache.deleteByPrefix('home:base:');
+    bumpClientCacheVersion('Restauration section accueil');
     res.json({
       section: outcome.section,
       sections: listHomeSections(true),
@@ -7199,6 +7272,7 @@ export async function createApiApp(): Promise<express.Express> {
     }
     clearHomeSectionApiCache();
     upstreamCache.deleteByPrefix('home:base:');
+    bumpClientCacheVersion('Mise à jour des sections d’accueil');
     res.json({
       section: outcome.section,
       sections: listHomeSections(true),
@@ -7217,6 +7291,7 @@ export async function createApiApp(): Promise<express.Express> {
     }
     clearHomeSectionApiCache();
     upstreamCache.deleteByPrefix('home:base:');
+    bumpClientCacheVersion('Mise à jour d’une section d’accueil');
     res.json({
       section: outcome.section,
       sections: listHomeSections(true),
@@ -7234,6 +7309,7 @@ export async function createApiApp(): Promise<express.Express> {
     }
     clearHomeSectionApiCache();
     upstreamCache.deleteByPrefix('home:base:');
+    bumpClientCacheVersion('Suppression d’une section d’accueil');
     res.json({
       ok: true,
       sections: listHomeSections(true),
@@ -7489,7 +7565,7 @@ export async function createApiApp(): Promise<express.Express> {
   });
 
   app.get('/api/site/config', async (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, must-revalidate');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json(await getSiteConfig());
   });
 
@@ -7567,6 +7643,7 @@ export async function createApiApp(): Promise<express.Express> {
     db.settings.runtime_mode = mode;
     db.settings.inspect_redirect_url = urlCheck.url;
     saveDb(db);
+    bumpClientCacheVersion('Changement du mode d’exécution');
 
     res.json({
       runtimeMode: mode,
@@ -7798,6 +7875,7 @@ export async function createApiApp(): Promise<express.Express> {
       site_name: rawName,
       favicon_url: nextFaviconUrl,
     });
+    bumpClientCacheVersion('Mise à jour identité du site');
 
     res.json({
       site: await getSiteConfig(),
@@ -8132,6 +8210,7 @@ export async function createApiApp(): Promise<express.Express> {
     scheduleSupabaseSettingSync({ api_origin: clean });
     upstreamCache.clear();
     clearHomeSectionApiCache();
+    bumpClientCacheVersion('Mise à jour du domaine API');
     res.json({ origin: clean });
   });
 
@@ -8187,6 +8266,7 @@ export async function createApiApp(): Promise<express.Express> {
     });
     upstreamCache.clear();
     clearHomeSectionApiCache();
+    bumpClientCacheVersion('Mise à jour des APIs principales');
     res.json({
       catalogueApiUrl: catCheck.url,
       sliderApiUrl: sliderCheck.url,
@@ -9708,6 +9788,7 @@ export async function createApiApp(): Promise<express.Express> {
             label: outcome.config.menuLabel,
           });
     const dataset = await getTvDataset(false);
+    bumpClientCacheVersion('Mise à jour TV en direct');
     res.json({
       config: outcome.config,
       navigation,
@@ -9726,6 +9807,7 @@ export async function createApiApp(): Promise<express.Express> {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
     const dataset = await getTvDataset(true);
+    bumpClientCacheVersion('Actualisation des chaînes TV');
     res.json({
       ok: dataset.sourceStatus === 'live',
       stats: {
@@ -9736,6 +9818,77 @@ export async function createApiApp(): Promise<express.Express> {
         lastUpdatedAt: dataset.fetchedAt,
         error: dataset.error ?? null,
       },
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // ADS (<head> / </body>), SMARTLINK & CACHE MANAGEMENT
+  // ─────────────────────────────────────────────────────────────────────────
+  app.get('/api/ads/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    const auth = await resolveAuth(req).catch(() => null);
+    const viewer = {
+      isMember: Boolean(auth?.user),
+      isPro: Boolean(auth?.user?.isPro),
+      isAdmin: auth?.user?.role === 'admin',
+    };
+    res.json(getPublicAdsConfig(viewer));
+  });
+
+  app.get('/api/admin/ads', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ config: getAdsConfig() });
+  });
+
+  app.put('/api/admin/ads', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const outcome = updateAdsConfig(req.body ?? {});
+    if (!outcome.ok) {
+      res.status(400).json({ error: outcome.error });
+      return;
+    }
+    const cacheVersion = bumpClientCacheVersion('Mise à jour des publicités & Smartlink');
+    res.json({ config: outcome.config, cacheVersion });
+  });
+
+  app.get('/api/cache/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json({ version: getCurrentCacheVersion() });
+  });
+
+  app.get('/api/admin/cache', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getCacheStats());
+  });
+
+  app.post('/api/admin/cache/purge', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const rawScope = String(req.body?.scope ?? 'all').trim();
+    const allowedScopes = new Set([
+      'all',
+      'catalog',
+      'tv',
+      'custom_apis',
+      'tmdb_home',
+      'supabase',
+      'client_only',
+    ]);
+    if (!allowedScopes.has(rawScope)) {
+      res.status(400).json({ error: 'Périmètre de purge invalide.' });
+      return;
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 120) : undefined;
+    const outcome = purgeCaches(rawScope as import('./src/shared/types.ts').CachePurgeScope, reason);
+    res.json({
+      ok: true,
+      clearedScopes: outcome.clearedScopes,
+      stats: outcome.stats,
     });
   });
 

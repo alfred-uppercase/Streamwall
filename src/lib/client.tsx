@@ -9,11 +9,14 @@ import type {
   AdminSetupChecklist,
   AdminSmtpSettings,
   AdminSmtpStatus,
+  AdsConfig,
   ApiHealthReport,
   BillingConfig,
   BillingCycle,
   BrokenReportRecord,
   BrokenReportStatus,
+  CachePurgeScope,
+  CacheStatsResponse,
   CatalogueFilters,
   CataloguePage,
   CommentRecord,
@@ -55,6 +58,7 @@ import type {
   ProtectedLinkChallenge,
   ProtectedLinkInspectResponse,
   ProtectedLinkUnlockResponse,
+  PublicAdsConfig,
   PushDispatchResult,
   PushStats,
   RuntimeMode,
@@ -1267,6 +1271,25 @@ export const api = {
         error: string | null;
       };
     }>('/api/admin/tv/refresh', { method: 'POST' }),
+
+  // Ads, Smartlink & Cache Management
+  adsConfig: () => apiRequest<PublicAdsConfig>('/api/ads/config'),
+  adminAds: () => apiRequest<{ config: AdsConfig }>('/api/admin/ads'),
+  adminSaveAds: (payload: Partial<AdsConfig>) =>
+    apiRequest<{ config: AdsConfig; cacheVersion: string }>('/api/admin/ads', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  cacheVersion: () => apiRequest<{ version: string }>('/api/cache/version'),
+  adminCacheStats: () => apiRequest<CacheStatsResponse>('/api/admin/cache'),
+  adminPurgeCache: (scope: CachePurgeScope = 'all', reason?: string) =>
+    apiRequest<{ ok: boolean; clearedScopes: string[]; stats: CacheStatsResponse }>(
+      '/api/admin/cache/purge',
+      {
+        method: 'POST',
+        body: JSON.stringify({ scope, reason }),
+      }
+    ),
 };
 
 interface AuthContextValue {

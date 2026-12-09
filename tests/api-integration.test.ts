@@ -357,7 +357,7 @@ test('Public API endpoints expose Cache-Control headers while authenticated /api
   assert.match(privacyRes.headers.get('cache-control') || '', /^public, max-age=\d+/);
   assert.equal(plansRes.headers.get('cache-control'), 'private, no-cache');
   assert.match(popupsRes.headers.get('cache-control') || '', /^public, max-age=\d+/);
-  assert.match(siteRes.headers.get('cache-control') || '', /^public, max-age=\d+/);
+  assert.match(siteRes.headers.get('cache-control') || '', /no-store/i);
   assert.match(genresRes.headers.get('cache-control') || '', /^public, max-age=\d+/);
   assert.match(guestHomeRes.headers.get('cache-control') || '', /^public, max-age=\d+/);
   assert.match(guestHomeRes.headers.get('vary') || '', /Authorization/i);
@@ -4109,4 +4109,197 @@ test('Live TV (IPTV-org) API serves channels, syncs editable TV navigation menu,
     clearTvCache();
   }
 });
+
+test('Ads (<head>/</body>) & Smartlink config endpoints enforce admin auth, Smartlink URL validation, and audience targeting', async () => {
+  const { createDefaultAdsConfig, updateAdsConfig } = await import('../src/server/adsStore.ts');
+  const [memberLogin, adminLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+  ]);
+  const memberAuth = (await memberLogin.json()) as { token: string };
+  const adminAuth = (await adminLogin.json()) as { token: string };
+
+  try {
+    // Non-admin rejected on admin ads endpoints
+    const forbiddenGet = await fetch(`${baseUrl}/api/admin/ads`, {
+      headers: { Authorization: `Bearer ${memberAuth.token}` },
+    });
+    assert.equal(forbiddenGet.status, 403);
+
+    // Invalid Smartlink URL rejected with 400
+    const badPut = await fetch(`${baseUrl}/api/admin/ads`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        smartlink: { enabled: true, url: 'http://127.0.0.1/internal-ssrf' },
+      }),
+    });
+    assert.equal(badPut.status, 400);
+
+    const beforeSite = (await (await fetch(`${baseUrl}/api/site/config`)).json()) as {
+      cacheVersion?: string;
+    };
+
+    // Admin enables <head>/</body> tags for guests_and_free and Smartlink for guests only
+    const validPut = await fetch(`${baseUrl}/api/admin/ads`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        enabled: true,
+        audience: 'guests_and_free',
+        headEnabled: true,
+        headCode: '<meta name="ad-slot" content="hero" />',
+        bodyEnabled: true,
+        bodyCode: '<script>window.__testBodyAd = 1;</script>',
+        excludeAdminRoutes: true,
+        smartlink: {
+          enabled: true,
+          url: 'https://smart.ads.example.com/go',
+          audience: 'guests',
+          triggerMode: 'per_item',
+        },
+      }),
+    });
+    assert.equal(validPut.status, 200);
+    const putJson = (await validPut.json()) as { cacheVersion: string };
+    assert.notEqual(putJson.cacheVersion, beforeSite.cacheVersion);
+
+    // Guest receives tags + Smartlink
+    const guestAdsRes = await fetch(`${baseUrl}/api/ads/config`);
+    assert.equal(guestAdsRes.status, 200);
+    assert.match(guestAdsRes.headers.get('cache-control') || '', /no-store/i);
+    const guestAds = (await guestAdsRes.json()) as {
+      enabled: boolean;
+      headEnabled: boolean;
+      headCode: string;
+      smartlink: { enabled: boolean; url: string } | null;
+    };
+    assert.equal(guestAds.enabled, true);
+    assert.equal(guestAds.headEnabled, true);
+    assert.match(guestAds.headCode, /ad-slot/);
+    assert.equal(guestAds.smartlink?.url, 'https://smart.ads.example.com/go');
+
+    // Member receives tags but NOT guest-only Smartlink
+    const memberAdsRes = await fetch(`${baseUrl}/api/ads/config`, {
+      headers: { Authorization: `Bearer ${memberAuth.token}` },
+    });
+    assert.equal(memberAdsRes.status, 200);
+    const memberAds = (await memberAdsRes.json()) as {
+      enabled: boolean;
+      smartlink: { url: string } | null;
+    };
+    assert.equal(memberAds.enabled, true);
+    assert.equal(memberAds.smartlink, null);
+
+    // Admin does not get guest/free ad tags
+    const adminAdsRes = await fetch(`${baseUrl}/api/ads/config`, {
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    });
+    const adminAds = (await adminAdsRes.json()) as {
+      enabled: boolean;
+      headCode: string;
+      smartlink: { url: string } | null;
+    };
+    assert.equal(adminAds.enabled, false);
+    assert.equal(adminAds.headCode, '');
+    assert.equal(adminAds.smartlink, null);
+  } finally {
+    updateAdsConfig(createDefaultAdsConfig());
+  }
+});
+
+test('Cache management endpoints enforce admin auth, validate purge scope, and bump /api/cache/version + /api/site/config', async () => {
+  const [memberLogin, adminLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+  ]);
+  const memberAuth = (await memberLogin.json()) as { token: string };
+  const adminAuth = (await adminLogin.json()) as { token: string };
+
+  const forbiddenStats = await fetch(`${baseUrl}/api/admin/cache`, {
+    headers: { Authorization: `Bearer ${memberAuth.token}` },
+  });
+  assert.equal(forbiddenStats.status, 403);
+
+  const forbiddenPurge = await fetch(`${baseUrl}/api/admin/cache/purge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${memberAuth.token}`,
+    },
+    body: JSON.stringify({ scope: 'all' }),
+  });
+  assert.equal(forbiddenPurge.status, 403);
+
+  const invalidScope = await fetch(`${baseUrl}/api/admin/cache/purge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({ scope: 'invalid_scope' }),
+  });
+  assert.equal(invalidScope.status, 400);
+
+  const versionBeforeRes = await fetch(`${baseUrl}/api/cache/version`);
+  assert.equal(versionBeforeRes.status, 200);
+  const versionBefore = (await versionBeforeRes.json()) as { version: string };
+
+  const statsRes = await fetch(`${baseUrl}/api/admin/cache`, {
+    headers: { Authorization: `Bearer ${adminAuth.token}` },
+  });
+  assert.equal(statsRes.status, 200);
+  const stats = (await statsRes.json()) as {
+    version: string;
+    scopes: Array<{ key: string }>;
+  };
+  assert.equal(stats.version, versionBefore.version);
+  assert.ok(stats.scopes.some((s) => s.key === 'catalog'));
+  assert.ok(stats.scopes.some((s) => s.key === 'tv'));
+
+  const purgeRes = await fetch(`${baseUrl}/api/admin/cache/purge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({ scope: 'all', reason: 'Test intégration purge globale' }),
+  });
+  assert.equal(purgeRes.status, 200);
+  const purgeJson = (await purgeRes.json()) as {
+    ok: boolean;
+    clearedScopes: string[];
+    stats: { version: string; lastReason: string };
+  };
+  assert.equal(purgeJson.ok, true);
+  assert.notEqual(purgeJson.stats.version, versionBefore.version);
+  assert.equal(purgeJson.stats.lastReason, 'Test intégration purge globale');
+
+  const siteAfterRes = await fetch(`${baseUrl}/api/site/config`);
+  const siteAfter = (await siteAfterRes.json()) as { cacheVersion?: string };
+  assert.equal(siteAfter.cacheVersion, purgeJson.stats.version);
+});
+
 

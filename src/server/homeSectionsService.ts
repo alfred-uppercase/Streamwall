@@ -18,6 +18,10 @@ export function clearHomeSectionApiCache(): void {
   apiSectionCache.clear();
 }
 
+export function getHomeSectionApiCacheSize(): number {
+  return apiSectionCache.size;
+}
+
 export function getByPath(obj: unknown, dotPath: string): unknown {
   if (obj === null || obj === undefined) return undefined;
   const trimmed = dotPath.trim();

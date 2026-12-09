@@ -42,6 +42,11 @@ import {
   toggleElementFullscreen,
   unlockScreenOrientation,
 } from '../lib/orientation';
+import {
+  SmartlinkButtonCounter,
+  SmartlinkInlineNotice,
+  useSmartlinkGate,
+} from '../lib/smartlink';
 
 const FALLBACK_CINEMA_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1794922115112.jpg';
 
@@ -176,6 +181,7 @@ export function DetailPage() {
     ? params.type
     : 'film') as ItemType;
   const id = params.id ?? '';
+  const smartlinkGate = useSmartlinkGate(`${type}:${id}`);
 
   const [backdropFailed, setBackdropFailed] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
@@ -732,17 +738,24 @@ export function DetailPage() {
               <button
                 type="button"
                 disabled={preparingPlayer}
-                onClick={() => void launchPlayer(defaultSeason, defaultEpisode)}
+                onClick={() =>
+                  smartlinkGate.handleWatchAttempt(() => {
+                    void launchPlayer(defaultSeason, defaultEpisode);
+                  })
+                }
                 className="inline-flex items-center gap-2 rounded-lg bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <Play className="size-4 fill-current" />
                 <span>
                   {preparingPlayer
                     ? 'Ouverture…'
-                    : savedProgress && effectiveType !== 'film'
-                      ? `Reprendre S${savedProgress.season} · É${savedProgress.episode}`
-                      : 'Regarder maintenant'}
+                    : smartlinkGate.step === '2/2' && smartlinkGate.smartlink?.secondClickLabel
+                      ? smartlinkGate.smartlink.secondClickLabel
+                      : savedProgress && effectiveType !== 'film'
+                        ? `Reprendre S${savedProgress.season} · É${savedProgress.episode}`
+                        : 'Regarder maintenant'}
                 </span>
+                <SmartlinkButtonCounter step={smartlinkGate.step} inverted />
               </button>
 
               {extractYouTubeVideoId(item.trailer) && (
@@ -776,6 +789,12 @@ export function DetailPage() {
                 <span>Signaler un problème</span>
               </button>
             </div>
+
+            <SmartlinkInlineNotice
+              smartlink={smartlinkGate.smartlink}
+              unlocked={smartlinkGate.unlocked}
+              armedNotice={smartlinkGate.armedNotice}
+            />
 
             {!isMember &&
               siteConfig.guestPlayerNotice?.enabled &&
@@ -1068,7 +1087,11 @@ export function DetailPage() {
                           type="button"
                           disabled={preparingPlayer || !isAvailable}
                           onClick={() => {
-                            if (isAvailable) void launchPlayer(ep.saison, ep.episode);
+                            if (isAvailable) {
+                              smartlinkGate.handleWatchAttempt(() => {
+                                void launchPlayer(ep.saison, ep.episode);
+                              });
+                            }
                           }}
                           className="flex min-w-0 flex-1 items-start gap-4 text-left disabled:cursor-not-allowed"
                         >
@@ -1121,11 +1144,16 @@ export function DetailPage() {
                               <button
                                 type="button"
                                 disabled={preparingPlayer}
-                                onClick={() => void launchPlayer(ep.saison, ep.episode)}
+                                onClick={() =>
+                                  smartlinkGate.handleWatchAttempt(() => {
+                                    void launchPlayer(ep.saison, ep.episode);
+                                  })
+                                }
                                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-50 whitespace-nowrap"
                               >
                                 <Play className="size-3.5 fill-current text-primary" />
-                                <span>Lancer</span>
+                                <span>{smartlinkGate.step === '2/2' ? 'Prêt' : 'Lancer'}</span>
+                                <SmartlinkButtonCounter step={smartlinkGate.step} />
                               </button>
                               {epDownload && epDownload.count > 0 && (
                                 <button

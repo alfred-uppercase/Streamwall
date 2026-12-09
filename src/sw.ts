@@ -121,8 +121,27 @@ registerRoute(
 );
 
 self.addEventListener('message', (event) => {
-  if (event.data && (event.data as { type?: string }).type === 'SKIP_WAITING') {
+  const msgType =
+    event.data && typeof event.data === 'object' ? (event.data as { type?: string }).type : '';
+  if (msgType === 'SKIP_WAITING') {
     void self.skipWaiting();
+    return;
+  }
+  if (msgType === 'CLEAR_RUNTIME_CACHES') {
+    const promise = (async () => {
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((k) => !k.startsWith('workbox-precache'))
+            .map((k) => caches.delete(k).catch(() => false))
+        );
+      }
+      await self.skipWaiting();
+    })();
+    if (typeof (event as unknown as { waitUntil?: (p: Promise<unknown>) => void }).waitUntil === 'function') {
+      (event as unknown as { waitUntil: (p: Promise<unknown>) => void }).waitUntil(promise);
+    }
   }
 });
 

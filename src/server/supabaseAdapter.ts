@@ -449,6 +449,24 @@ export function invalidateSbAdminOverviewCache(): void {
   sbAdminOverviewCache.clear();
 }
 
+export function clearAllSbCaches(): void {
+  sbUserCache.clear();
+  sbRankingsCache.clear();
+  sbMemberCache.clear();
+  sbCommentsCache.clear();
+  sbAdminOverviewCache.clear();
+}
+
+export function getSbCacheSize(): number {
+  return (
+    sbUserCache.size +
+    sbRankingsCache.size +
+    sbMemberCache.size +
+    sbCommentsCache.size +
+    sbAdminOverviewCache.size
+  );
+}
+
 function hashTokenKey(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }

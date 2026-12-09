@@ -39,6 +39,10 @@ export function clearCustomApiCache(slug?: string): void {
   customCache.clear();
 }
 
+export function getCustomApiCacheSize(): number {
+  return customCache.size;
+}
+
 export function getByPath(root: unknown, pathStr: string): unknown {
   if (root === null || root === undefined) return undefined;
   const trimmed = String(pathStr ?? '').trim();

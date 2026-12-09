@@ -285,6 +285,10 @@ export function clearTvCache(): void {
   tvCache.clear();
 }
 
+export function getTvCacheSize(): number {
+  return tvCache.size;
+}
+
 export function setTvDatasetForTest(dataset: TvDataset | null): void {
   if (!dataset) {
     tvCache.delete(TV_DATASET_CACHE_KEY);

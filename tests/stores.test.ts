@@ -1919,3 +1919,153 @@ http://127.0.0.1/private.m3u8
   updateTvAdminConfig(createDefaultTvConfig());
   clearTvCache();
 });
+
+test('adsStore validates Smartlink URLs against SSRF/XSS, filters audiences, and persists head/body snippets', async () => {
+  const {
+    createDefaultAdsConfig,
+    getAdsConfig,
+    getPublicAdsConfig,
+    matchesAdsAudience,
+    resetAdsConfigCacheForTest,
+    updateAdsConfig,
+    validateSmartlinkUrl,
+  } = await import('../src/server/adsStore.ts');
+
+  // Unsafe URLs must be rejected
+  assert.equal(validateSmartlinkUrl('javascript:alert(1)').ok, false);
+  assert.equal(validateSmartlinkUrl('data:text/html,<script>alert(1)</script>').ok, false);
+  assert.equal(validateSmartlinkUrl('http://127.0.0.1/ad').ok, false);
+  assert.equal(validateSmartlinkUrl('http://localhost:3000/ad').ok, false);
+  assert.equal(validateSmartlinkUrl('https://user:pass@ads.example.com').ok, false);
+  assert.equal(validateSmartlinkUrl('https://ads.example.com/smartlink?subid=1').ok, true);
+
+  // Audience rules matrix
+  const guest = { isMember: false, isPro: false, isAdmin: false };
+  const freeMember = { isMember: true, isPro: false, isAdmin: false };
+  const proMember = { isMember: true, isPro: true, isAdmin: false };
+  const adminUser = { isMember: true, isPro: false, isAdmin: true };
+
+  assert.equal(matchesAdsAudience('guests', guest), true);
+  assert.equal(matchesAdsAudience('guests', freeMember), false);
+  assert.equal(matchesAdsAudience('free', guest), false);
+  assert.equal(matchesAdsAudience('free', freeMember), true);
+  assert.equal(matchesAdsAudience('free', proMember), false);
+  assert.equal(matchesAdsAudience('guests_and_free', guest), true);
+  assert.equal(matchesAdsAudience('guests_and_free', freeMember), true);
+  assert.equal(matchesAdsAudience('guests_and_free', proMember), false);
+  assert.equal(matchesAdsAudience('guests_and_free', adminUser), false);
+  assert.equal(matchesAdsAudience('all_except_pro', proMember), false);
+  assert.equal(matchesAdsAudience('all', proMember), true);
+
+  const prev = getAdsConfig();
+  const baseDefault = createDefaultAdsConfig();
+  try {
+    const invalidOutcome = updateAdsConfig({
+      smartlink: {
+        ...baseDefault.smartlink,
+        enabled: true,
+        url: 'http://192.168.1.50/bad',
+      },
+    });
+    assert.equal(invalidOutcome.ok, false);
+
+    const saved = updateAdsConfig({
+      enabled: true,
+      audience: 'guests_and_free',
+      headEnabled: true,
+      headCode: '<meta name="ad-verify" content="token123" />',
+      bodyEnabled: true,
+      bodyCode: '<script data-ad="1">window.__adLoaded = true;</script>',
+      excludeAdminRoutes: true,
+      smartlink: {
+        ...baseDefault.smartlink,
+        enabled: true,
+        url: 'https://ads.example.com/offer',
+        audience: 'guests',
+        triggerMode: 'per_item',
+        cooldownMinutes: 20,
+        openInNewTab: true,
+        noticeTitle: 'Publicité',
+        noticeMessage: 'Ouverture d’un onglet pub puis lecture directe.',
+        firstClickLabel: 'Regarder',
+        secondClickLabel: 'Lancer la vidéo',
+      },
+    });
+    assert.equal(saved.ok, true);
+
+    resetAdsConfigCacheForTest();
+
+    const guestPayload = getPublicAdsConfig(guest);
+    assert.equal(guestPayload.enabled, true);
+    assert.equal(guestPayload.headEnabled, true);
+    assert.match(guestPayload.headCode, /ad-verify/);
+    assert.equal(guestPayload.bodyEnabled, true);
+    assert.match(guestPayload.bodyCode, /__adLoaded/);
+    assert.equal(guestPayload.smartlink?.url, 'https://ads.example.com/offer');
+
+    const freePayload = getPublicAdsConfig(freeMember);
+    assert.equal(freePayload.enabled, true);
+    assert.equal(freePayload.smartlink, null);
+
+    const proPayload = getPublicAdsConfig(proMember);
+    assert.equal(proPayload.enabled, false);
+    assert.equal(proPayload.headCode, '');
+    assert.equal(proPayload.smartlink, null);
+  } finally {
+    updateAdsConfig(prev);
+  }
+});
+
+test('cacheManager registers module adapters, tracks entry counts, bumps cacheVersion, and purges scopes', async () => {
+  const {
+    bumpClientCacheVersion,
+    getCacheStats,
+    getCurrentCacheVersion,
+    purgeCaches,
+    registerCacheAdapter,
+    resetCacheManagerStateForTest,
+  } = await import('../src/server/cacheManager.ts');
+
+  let mockCatalogSize = 12;
+  let mockTvSize = 4;
+
+  registerCacheAdapter({
+    key: 'catalog',
+    label: 'Catalogue Test',
+    description: 'Mock catalog cache',
+    getCount: () => mockCatalogSize,
+    clear: () => {
+      mockCatalogSize = 0;
+    },
+  });
+  registerCacheAdapter({
+    key: 'tv',
+    label: 'TV Test',
+    description: 'Mock tv cache',
+    getCount: () => mockTvSize,
+    clear: () => {
+      mockTvSize = 0;
+    },
+  });
+
+  const initialVersion = getCurrentCacheVersion();
+  const statsBefore = getCacheStats();
+  assert.ok(statsBefore.totalEntries >= 16);
+
+  const tvOnly = purgeCaches('tv', 'Test purge TV');
+  assert.deepEqual(tvOnly.clearedScopes, ['tv']);
+  assert.equal(mockTvSize, 0);
+  assert.equal(mockCatalogSize, 12);
+  assert.notEqual(tvOnly.stats.version, initialVersion);
+  assert.equal(tvOnly.stats.lastReason, 'Test purge TV');
+
+  const bumpedVersion = bumpClientCacheVersion('Manual bump');
+  resetCacheManagerStateForTest();
+  assert.equal(getCurrentCacheVersion(), bumpedVersion);
+
+  const purgeAll = purgeCaches('all', 'Test purge all');
+  assert.equal(mockCatalogSize, 0);
+  assert.ok(purgeAll.clearedScopes.includes('catalog'));
+  assert.ok(purgeAll.clearedScopes.includes('tv'));
+});
+

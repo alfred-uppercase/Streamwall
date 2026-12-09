@@ -63,6 +63,10 @@ export function clearPinoyCache(): void {
   pinoyCache.clear();
 }
 
+export function getPinoyCacheSize(): number {
+  return pinoyCache.size;
+}
+
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return true;

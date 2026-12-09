@@ -8,21 +8,28 @@ import {
   BarChart3,
   Bell,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   CreditCard,
   Database,
   Download,
   ExternalLink,
   Flag,
   Globe,
+  HardDrive,
   Layers,
   LayoutGrid,
   Lock,
   Mail,
+  Megaphone,
   Menu,
+  MessageSquare,
+  MonitorPlay,
   Play,
   Plug,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   Terminal,
   Trash2,
@@ -90,6 +97,12 @@ const AdminCustomApisTab = lazy(() =>
 const AdminTvTab = lazy(() =>
   import('../components/AdminTvTab').then((m) => ({ default: m.AdminTvTab }))
 );
+const AdminAdsTab = lazy(() =>
+  import('../components/AdminAdsTab').then((m) => ({ default: m.AdminAdsTab }))
+);
+const AdminCacheTab = lazy(() =>
+  import('../components/AdminCacheTab').then((m) => ({ default: m.AdminCacheTab }))
+);
 const PlayReportPanel = lazy(() =>
   import('../components/PlayReportPanel').then((m) => ({ default: m.PlayReportPanel }))
 );
@@ -127,6 +140,8 @@ type AdminTab =
   | 'homeSections'
   | 'modules'
   | 'tv'
+  | 'ads'
+  | 'cache'
   | 'requests'
   | 'notifications'
   | 'popups'
@@ -146,6 +161,8 @@ const VALID_TABS: AdminTab[] = [
   'homeSections',
   'modules',
   'tv',
+  'ads',
+  'cache',
   'requests',
   'notifications',
   'popups',
@@ -166,6 +183,8 @@ const TAB_TITLE_MAP: Record<AdminTab, string> = {
   homeSections: 'Administration · Sections Accueil',
   modules: 'Administration · APIs & Lecteurs',
   tv: 'Administration · TV en direct',
+  ads: 'Administration · Publicités & Smartlink',
+  cache: 'Administration · Gestion du cache',
   requests: 'Administration · Signalements & Demandes',
   notifications: 'Administration · Notifications',
   popups: 'Administration · Popups',
@@ -177,6 +196,70 @@ const TAB_TITLE_MAP: Record<AdminTab, string> = {
   comments: 'Administration · Modération',
 };
 
+interface AdminNavItem {
+  key: AdminTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+interface AdminNavCategory {
+  id: string;
+  label: string;
+  items: AdminNavItem[];
+}
+
+const ADMIN_NAV_CATEGORIES: AdminNavCategory[] = [
+  {
+    id: 'dashboard',
+    label: 'Tableau de bord',
+    items: [
+      { key: 'analytics', label: 'Statistiques', icon: BarChart3 },
+      { key: 'plays', label: 'Play Report', icon: Play },
+    ],
+  },
+  {
+    id: 'catalog',
+    label: 'Catalogue & Médias',
+    items: [
+      { key: 'homeSections', label: 'Sections Accueil', icon: LayoutGrid },
+      { key: 'navigation', label: 'Menus (PC & Mobile)', icon: Menu },
+      { key: 'modules', label: 'APIs & Lecteurs', icon: Plug },
+      { key: 'tv', label: 'TV en direct', icon: Tv },
+      { key: 'players', label: 'Lecteurs invités', icon: MonitorPlay },
+    ],
+  },
+  {
+    id: 'audience',
+    label: 'Membres & Communauté',
+    items: [
+      { key: 'users', label: 'Utilisateurs', icon: Users },
+      { key: 'offers', label: 'Offres & Paiements', icon: CreditCard },
+      { key: 'requests', label: 'Signalements & Demandes', icon: Flag },
+      { key: 'comments', label: 'Modération', icon: MessageSquare },
+    ],
+  },
+  {
+    id: 'marketing',
+    label: 'Marketing & Pub',
+    items: [
+      { key: 'ads', label: 'Publicités & Smartlink', icon: Megaphone },
+      { key: 'notifications', label: 'Notifications', icon: Bell },
+      { key: 'popups', label: 'Popups', icon: Layers },
+      { key: 'emails', label: 'Emails & Logs', icon: Mail },
+    ],
+  },
+  {
+    id: 'system',
+    label: 'Système & Réglages',
+    items: [
+      { key: 'api', label: 'Configuration & API', icon: Globe },
+      { key: 'cache', label: 'Gestion du cache', icon: HardDrive },
+      { key: 'privacy', label: 'Confidentialité', icon: ShieldCheck },
+      { key: 'logs', label: 'Journaux d’erreurs', icon: AlertTriangle },
+    ],
+  },
+];
+
 export function AdminPage() {
   const { user: currentUser, backend, loading, isAdmin, refreshUser } = useAuth();
   const { siteName } = useSiteConfig();
@@ -186,8 +269,22 @@ export function AdminPage() {
 
   const rawTab = searchParams.get('tab') as AdminTab | null;
   const tab: AdminTab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : 'users';
+
+  const [sidebarSearch, setSidebarSearch] = useState('');
+  const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   const setTab = (next: AdminTab) => {
     setSearchParams({ tab: next }, { replace: true });
+    const ownerCat = ADMIN_NAV_CATEGORIES.find((cat) =>
+      cat.items.some((item) => item.key === next)
+    );
+    if (ownerCat) {
+      setCollapsedCategories((prev) =>
+        prev[ownerCat.id] ? { ...prev, [ownerCat.id]: false } : prev
+      );
+    }
+    setMobileNavOpen(false);
   };
 
   useDocumentTitle(isAdmin ? TAB_TITLE_MAP[tab] : 'Accès réservé');
@@ -596,325 +693,493 @@ export function AdminPage() {
   const missingFields = checklist?.missingFields ?? {};
   const activeRuntimeMode = settingsQuery.data?.runtimeMode ?? 'debug';
 
-  return (
-    <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 sm:py-10">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-3xl font-bold text-foreground sm:text-4xl">
-            Console d’administration
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Statistiques, offres & paiements (Par Carte ou Crypto), utilisateurs, notifications, configuration du site et lecteurs.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => navigateToChecklistItem('api', 'admin-section-runtime-mode')}
-            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-              activeRuntimeMode === 'production'
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/15'
-                : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15'
-            }`}
-          >
-            {activeRuntimeMode === 'production' ? (
-              <Lock className="size-3.5" />
-            ) : (
-              <Terminal className="size-3.5" />
-            )}
-            <span>
-              {activeRuntimeMode === 'production'
-                ? 'Mode Production (Anti-inspection)'
-                : 'Mode Debug'}
-            </span>
-          </button>
+  const activeCategory =
+    ADMIN_NAV_CATEGORIES.find((cat) => cat.items.some((item) => item.key === tab)) ??
+    ADMIN_NAV_CATEGORIES[0];
+  const activeNavItem =
+    activeCategory.items.find((item) => item.key === tab) ?? activeCategory.items[0];
 
-          <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground">
-            <Database className="size-3.5 text-primary" />
-            <span>
-              Base :{' '}
-              <strong className="font-medium text-foreground">
-                {settingsQuery.data?.persistence?.supabaseMirror
-                  ? 'SQLite WAL + Supabase'
-                  : backend === 'supabase'
-                    ? 'Supabase + SQLite WAL'
-                    : 'SQLite WAL local'}
-              </strong>
+  const normalizedSidebarFilter = sidebarSearch.trim().toLowerCase();
+  const filteredNavCategories = ADMIN_NAV_CATEGORIES.map((cat) => {
+    if (!normalizedSidebarFilter) return cat;
+    const catMatches = cat.label.toLowerCase().includes(normalizedSidebarFilter);
+    const items = catMatches
+      ? cat.items
+      : cat.items.filter(
+          (item) =>
+            item.label.toLowerCase().includes(normalizedSidebarFilter) ||
+            item.key.toLowerCase().includes(normalizedSidebarFilter)
+        );
+    return { ...cat, items };
+  }).filter((cat) => cat.items.length > 0);
+
+  const renderSidebarNavigation = () => (
+    <div className="flex flex-col">
+      <div className="border-b border-border px-4 py-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-display text-sm font-bold text-foreground">
+            Back-office Admin
+          </span>
+          {checklist && checklist.totalPendingCount > 0 && (
+            <span className="inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-400 tabular-nums">
+              {checklist.totalPendingCount} à config.
             </span>
-          </div>
+          )}
+        </div>
+        <div className="relative mt-2.5">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            value={sidebarSearch}
+            onChange={(e) => setSidebarSearch(e.target.value)}
+            placeholder="Filtrer les menus…"
+            aria-label="Filtrer les menus d'administration"
+            className="w-full rounded-lg border border-input bg-background py-1.5 pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+          />
         </div>
       </div>
 
-      {/* 3-column KPI Strip */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="rounded-xl border border-border bg-card p-5">
-          <p className="text-xs font-medium text-muted-foreground">Membres inscrits</p>
-          <p className="mt-2 font-display text-3xl font-bold text-foreground tabular-nums">
-            {data?.users.length ?? 0}
+      <nav
+        role="tablist"
+        aria-orientation="vertical"
+        aria-label="Navigation d'administration par catégorie"
+        className="space-y-2 p-2.5"
+      >
+        {filteredNavCategories.length === 0 ? (
+          <p className="px-2 py-4 text-center text-xs text-muted-foreground">
+            Aucun module trouvé.
           </p>
-        </div>
+        ) : (
+          filteredNavCategories.map((category) => {
+            const isCollapsed =
+              !normalizedSidebarFilter && Boolean(collapsedCategories[category.id]);
+            const categoryChecklistCount = category.items.reduce(
+              (sum, it) => sum + (checklist?.tabCounts?.[it.key] ?? 0),
+              0
+            );
+            const categoryHasRequired = category.items.some((it) =>
+              checklist?.items.some(
+                (ci) => ci.tab === it.key && !ci.completed && ci.severity === 'required'
+              )
+            );
+            const categoryRequestsCount = category.items.some((it) => it.key === 'requests')
+              ? pendingRequestsCount
+              : 0;
 
-        <div className="rounded-xl border border-border bg-card p-5">
-          <p className="text-xs font-medium text-muted-foreground">Membres Pro actifs</p>
-          <p className="mt-2 font-display text-3xl font-bold text-foreground tabular-nums">
-            {(data?.users ?? []).filter((u) => u.isPro).length}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setShowOnlineNowModal(true)}
-          className="group rounded-xl border border-emerald-500/30 bg-card p-5 text-left transition-colors hover:border-emerald-500/60"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
-              En ligne maintenant
-            </span>
-            <span className="text-[11px] font-medium text-emerald-500 group-hover:underline">
-              Voir IP & villes →
-            </span>
-          </div>
-          <p className="mt-2 font-display text-3xl font-bold text-emerald-500 tabular-nums">
-            {onlineTotalCount}
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-            {onlineMembersCount} membre(s) · {onlineGuestsCount} visiteur(s)
-          </p>
-        </button>
-      </div>
-
-      {/* Onboarding & Setup Notifications Banner */}
-      {checklist && (
-        <section
-          aria-label="Notifications de configuration"
-          className={`rounded-xl border p-5 space-y-4 ${
-            checklist.totalPendingCount > 0
-              ? 'border-amber-500/40 bg-amber-500/5'
-              : 'border-emerald-500/30 bg-emerald-500/5'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div
-                className={`grid size-9 shrink-0 place-items-center rounded-lg border ${
-                  checklist.totalPendingCount > 0
-                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-                }`}
-              >
-                {checklist.totalPendingCount > 0 ? (
-                  <AlertTriangle className="size-4.5" />
-                ) : (
-                  <CheckCircle2 className="size-4.5" />
-                )}
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-display text-base font-semibold text-foreground">
-                    {checklist.totalPendingCount > 0
-                      ? `Paramètres à configurer (${checklist.totalPendingCount} restant${
-                          checklist.totalPendingCount > 1 ? 's' : ''
-                        })`
-                      : 'Plateforme prête — Configuration complète'}
-                  </h2>
-                  {checklist.pendingRequiredCount > 0 && (
-                    <span className="rounded-full bg-red-500/20 px-2.5 py-0.5 text-[11px] font-bold text-red-300 tabular-nums">
-                      {checklist.pendingRequiredCount} requis
-                    </span>
-                  )}
-                  {checklist.pendingRecommendedCount > 0 && (
-                    <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
-                      {checklist.pendingRecommendedCount} recommandé(s)
-                    </span>
-                  )}
-                  {checklist.freeOfferActive && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
-                      <CheckCircle2 className="size-3" />
-                      <span>Offre Gratuit par défaut active</span>
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {checklist.totalPendingCount > 0
-                    ? 'Chaque onglet avec une bulle numérique contient des champs à remplir (APIs, TMDB, Emails, Offres ou Lecteurs).'
-                    : 'Tous les modules essentiels (APIs, Offre Gratuit, Emails et Lecteurs) sont correctement paramétrés.'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Link
-                to="/setup?preview=1"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
-              >
-                <ExternalLink className="size-3.5 text-primary" />
-                <span>Assistant 1er lancement</span>
-              </Link>
-              {checklist.totalPendingCount > 0 && (
+            return (
+              <div key={category.id} className="space-y-0.5">
                 <button
                   type="button"
-                  onClick={() => setChecklistExpanded((v) => !v)}
-                  className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  onClick={() =>
+                    setCollapsedCategories((prev) => ({
+                      ...prev,
+                      [category.id]: !prev[category.id],
+                    }))
+                  }
+                  aria-expanded={!isCollapsed}
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-semibold text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
                 >
-                  {checklistExpanded ? 'Masquer la liste' : 'Afficher la liste'}
+                  <span className="truncate">{category.label}</span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    {isCollapsed && categoryChecklistCount > 0 && (
+                      <span
+                        className={`inline-flex min-w-4 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                          categoryHasRequired
+                            ? 'bg-red-500 text-white'
+                            : 'bg-amber-500 text-slate-950'
+                        }`}
+                      >
+                        {categoryChecklistCount}
+                      </span>
+                    )}
+                    {isCollapsed && categoryRequestsCount > 0 && (
+                      <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-400 tabular-nums">
+                        {categoryRequestsCount}
+                      </span>
+                    )}
+                    {isCollapsed ? (
+                      <ChevronRight className="size-3.5" />
+                    ) : (
+                      <ChevronDown className="size-3.5" />
+                    )}
+                  </span>
                 </button>
-              )}
-            </div>
-          </div>
 
-          {checklist.totalPendingCount > 0 && checklistExpanded && (
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {checklist.items
-                .filter((item) => !item.completed)
-                .map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card/90 p-3.5"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                            item.severity === 'required'
-                              ? 'bg-red-500/20 text-red-300'
-                              : 'bg-amber-500/20 text-amber-300'
+                {!isCollapsed && (
+                  <div className="space-y-0.5 pl-1">
+                    {category.items.map(({ key, label, icon: Icon }) => {
+                      const isActive = tab === key;
+                      const tabChecklistCount = checklist?.tabCounts?.[key] ?? 0;
+                      const hasRequiredInTab = Boolean(
+                        checklist?.items.some(
+                          (i) => i.tab === key && !i.completed && i.severity === 'required'
+                        )
+                      );
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => setTab(key)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors ${
+                            isActive
+                              ? 'bg-primary text-primary-foreground shadow-xs'
+                              : 'text-muted-foreground hover:bg-accent hover:text-foreground'
                           }`}
                         >
-                          {item.severity === 'required' ? 'Requis' : 'Recommandé'}
-                        </span>
-                        <span className="text-[11px] font-medium text-muted-foreground">
-                          {TAB_TITLE_MAP[item.tab as AdminTab]?.replace('Administration · ', '') ||
-                            item.tab}
-                        </span>
-                      </div>
-                      <p className="text-xs font-semibold text-foreground">{item.label}</p>
-                      <p className="text-[11px] leading-relaxed text-muted-foreground">
-                        {item.description}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        navigateToChecklistItem(item.tab as AdminTab, item.sectionId)
-                      }
-                      className="inline-flex w-fit items-center gap-1.5 rounded-md bg-primary/15 px-2.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
-                    >
-                      <span>Configurer</span>
-                      <ArrowRight className="size-3.5" />
-                    </button>
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Icon
+                              className={`size-4 shrink-0 ${
+                                isActive ? 'text-primary-foreground' : 'text-muted-foreground'
+                              }`}
+                            />
+                            <span className="truncate">{label}</span>
+                          </span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            {tabChecklistCount > 0 && (
+                              <span
+                                title={`${tabChecklistCount} paramètre(s) à remplir`}
+                                className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                                  isActive
+                                    ? 'bg-primary-foreground/25 text-primary-foreground'
+                                    : hasRequiredInTab
+                                      ? 'bg-red-500 text-white'
+                                      : 'bg-amber-500 text-slate-950'
+                                }`}
+                              >
+                                {tabChecklistCount}
+                              </span>
+                            )}
+                            {key === 'requests' && pendingRequestsCount > 0 && (
+                              <span
+                                className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                                  isActive
+                                    ? 'bg-primary-foreground/20 text-primary-foreground'
+                                    : 'bg-amber-500/20 text-amber-400'
+                                }`}
+                              >
+                                {pendingRequestsCount}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                ))}
-            </div>
-          )}
-        </section>
-      )}
+                )}
+              </div>
+            );
+          })
+        )}
+      </nav>
+    </div>
+  );
 
-      {showOnlineNowModal && (
+  return (
+    <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      {/* Mobile CMS Menu Bar (< lg) */}
+      <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(true)}
+          className="inline-flex items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold text-foreground hover:bg-accent whitespace-nowrap shrink-0"
+        >
+          <Menu className="size-4 text-primary" />
+          <span>Menus Admin</span>
+          {checklist && checklist.totalPendingCount > 0 && (
+            <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950 tabular-nums">
+              {checklist.totalPendingCount}
+            </span>
+          )}
+        </button>
+        <div className="min-w-0 text-right">
+          <p className="truncate text-[11px] text-muted-foreground">{activeCategory.label}</p>
+          <p className="truncate text-xs font-semibold text-foreground">{activeNavItem.label}</p>
+        </div>
+      </div>
+
+      {/* Mobile Drawer */}
+      {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex bg-black/75 backdrop-blur-xs lg:hidden"
           role="dialog"
           aria-modal="true"
-          aria-label="Utilisateurs et visiteurs en ligne maintenant"
-          onClick={() => setShowOnlineNowModal(false)}
+          aria-label="Menus d'administration"
+          onClick={() => setMobileNavOpen(false)}
         >
-          <div
-            className="relative max-h-[88vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-2xl sm:p-6"
+          <aside
+            className="relative flex h-full w-72 max-w-[85vw] flex-col overflow-y-auto border-r border-border bg-card shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
-              onClick={() => setShowOnlineNowModal(false)}
-              aria-label="Fermer"
-              className="absolute top-4 right-4 grid size-8 place-items-center rounded-lg border border-border bg-background text-muted-foreground hover:text-foreground"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Fermer le menu"
+              className="absolute top-3 right-3 grid size-7 place-items-center rounded-lg border border-border bg-background text-muted-foreground hover:text-foreground"
             >
               <X className="size-4" />
             </button>
-            <Suspense fallback={<AdminTabFallback />}>
-              <OnlineNowPanel compact onNavigate={() => setShowOnlineNowModal(false)} />
-            </Suspense>
-          </div>
+            {renderSidebarNavigation()}
+          </aside>
         </div>
       )}
 
-      {/* Section Tabs */}
-      <div
-        role="tablist"
-        aria-label="Onglets d'administration"
-        className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1 w-fit"
-      >
-        {(
-          [
-            ['analytics', 'Statistiques', BarChart3],
-            ['plays', 'Play Report', Play],
-            ['offers', 'Offres & Paiements', CreditCard],
-            ['users', 'Utilisateurs', Users],
-            ['navigation', 'Menus', Menu],
-            ['homeSections', 'Sections Accueil', LayoutGrid],
-            ['modules', 'APIs & Lecteurs', Plug],
-            ['tv', 'TV en direct', Tv],
-            ['requests', 'Signalements & Demandes', Flag],
-            ['notifications', 'Notifications', Bell],
-            ['popups', 'Popups', Layers],
-            ['emails', 'Emails & Logs', Mail],
-            ['privacy', 'Confidentialité', ShieldCheck],
-            ['logs', 'Journaux', AlertTriangle],
-            ['api', 'Configuration & API', Globe],
-            ['players', 'Lecteurs', null],
-            ['comments', 'Modération', null],
-          ] as const
-        ).map(([key, label, Icon]) => {
-          const tabChecklistCount = checklist?.tabCounts?.[key] ?? 0;
-          const hasRequiredInTab = Boolean(
-            checklist?.items.some((i) => i.tab === key && !i.completed && i.severity === 'required')
-          );
-          return (
+      <div className="grid items-start gap-6 lg:grid-cols-[268px_minmax(0,1fr)]">
+        {/* Desktop PrestaShop / WordPress Lateral Sidebar */}
+        <aside className="hidden lg:block sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto rounded-xl border border-border bg-card">
+          {renderSidebarNavigation()}
+        </aside>
+
+        {/* Main Workspace Viewport */}
+        <div className="min-w-0 space-y-6">
+          {/* Top Workspace Header & Breadcrumbs */}
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card px-5 py-4">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span>Administration</span>
+                <span aria-hidden="true">/</span>
+                <span>{activeCategory.label}</span>
+                <span aria-hidden="true">/</span>
+                <span className="font-medium text-primary">{activeNavItem.label}</span>
+              </div>
+              <h1 className="mt-1 font-display text-2xl font-bold text-foreground sm:text-3xl">
+                {activeNavItem.label}
+              </h1>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigateToChecklistItem('api', 'admin-section-runtime-mode')}
+                className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeRuntimeMode === 'production'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/15'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15'
+                }`}
+              >
+                {activeRuntimeMode === 'production' ? (
+                  <Lock className="size-3.5" />
+                ) : (
+                  <Terminal className="size-3.5" />
+                )}
+                <span>
+                  {activeRuntimeMode === 'production'
+                    ? 'Mode Production (Anti-inspection)'
+                    : 'Mode Debug'}
+                </span>
+              </button>
+
+              <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-muted-foreground whitespace-nowrap shrink-0">
+                <Database className="size-3.5 text-primary" />
+                <span>
+                  Base :{' '}
+                  <strong className="font-medium text-foreground">
+                    {settingsQuery.data?.persistence?.supabaseMirror
+                      ? 'SQLite WAL + Supabase'
+                      : backend === 'supabase'
+                        ? 'Supabase + SQLite WAL'
+                        : 'SQLite WAL local'}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* 3-column KPI Strip */}
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="rounded-xl border border-border bg-card p-5">
+              <p className="text-xs font-medium text-muted-foreground">Membres inscrits</p>
+              <p className="mt-2 font-display text-3xl font-bold text-foreground tabular-nums">
+                {data?.users.length ?? 0}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-border bg-card p-5">
+              <p className="text-xs font-medium text-muted-foreground">Membres Pro actifs</p>
+              <p className="mt-2 font-display text-3xl font-bold text-foreground tabular-nums">
+                {(data?.users ?? []).filter((u) => u.isPro).length}
+              </p>
+            </div>
+
             <button
-              key={key}
               type="button"
-              role="tab"
-              aria-selected={tab === key}
-              onClick={() => setTab(key)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                tab === key
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:text-foreground'
+              onClick={() => setShowOnlineNowModal(true)}
+              className="group rounded-xl border border-emerald-500/30 bg-card p-5 text-left transition-colors hover:border-emerald-500/60"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                  <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
+                  En ligne maintenant
+                </span>
+                <span className="text-[11px] font-medium text-emerald-500 group-hover:underline">
+                  Voir IP & villes →
+                </span>
+              </div>
+              <p className="mt-2 font-display text-3xl font-bold text-emerald-500 tabular-nums">
+                {onlineTotalCount}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                {onlineMembersCount} membre(s) · {onlineGuestsCount} visiteur(s)
+              </p>
+            </button>
+          </div>
+
+          {/* Onboarding & Setup Notifications Banner */}
+          {checklist && (
+            <section
+              aria-label="Notifications de configuration"
+              className={`rounded-xl border p-5 space-y-4 ${
+                checklist.totalPendingCount > 0
+                  ? 'border-amber-500/40 bg-amber-500/5'
+                  : 'border-emerald-500/30 bg-emerald-500/5'
               }`}
             >
-              {Icon && <Icon className="size-4" />}
-              <span>{label}</span>
-              {tabChecklistCount > 0 && (
-                <span
-                  title={`${tabChecklistCount} paramètre(s) à remplir`}
-                  className={`ml-0.5 inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                    tab === key
-                      ? 'bg-primary-foreground/25 text-primary-foreground'
-                      : hasRequiredInTab
-                        ? 'bg-red-500 text-white'
-                        : 'bg-amber-500 text-slate-950'
-                  }`}
-                >
-                  {tabChecklistCount}
-                </span>
-              )}
-              {key === 'requests' && pendingRequestsCount > 0 && (
-                <span
-                  className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                    tab === key
-                      ? 'bg-primary-foreground/20 text-primary-foreground'
-                      : 'bg-amber-500/20 text-amber-400'
-                  }`}
-                >
-                  {pendingRequestsCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`grid size-9 shrink-0 place-items-center rounded-lg border ${
+                      checklist.totalPendingCount > 0
+                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                        : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                    }`}
+                  >
+                    {checklist.totalPendingCount > 0 ? (
+                      <AlertTriangle className="size-4.5" />
+                    ) : (
+                      <CheckCircle2 className="size-4.5" />
+                    )}
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-base font-semibold text-foreground">
+                        {checklist.totalPendingCount > 0
+                          ? `Paramètres à configurer (${checklist.totalPendingCount} restant${
+                              checklist.totalPendingCount > 1 ? 's' : ''
+                            })`
+                          : 'Plateforme prête — Configuration complète'}
+                      </h2>
+                      {checklist.pendingRequiredCount > 0 && (
+                        <span className="rounded-full bg-red-500/20 px-2.5 py-0.5 text-[11px] font-bold text-red-300 tabular-nums">
+                          {checklist.pendingRequiredCount} requis
+                        </span>
+                      )}
+                      {checklist.pendingRecommendedCount > 0 && (
+                        <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
+                          {checklist.pendingRecommendedCount} recommandé(s)
+                        </span>
+                      )}
+                      {checklist.freeOfferActive && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                          <CheckCircle2 className="size-3" />
+                          <span>Offre Gratuit par défaut active</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {checklist.totalPendingCount > 0
+                        ? 'Chaque menu latéral avec une bulle numérique contient des champs à remplir (APIs, TMDB, Emails, Offres ou Lecteurs).'
+                        : 'Tous les modules essentiels (APIs, Offre Gratuit, Emails et Lecteurs) sont correctement paramétrés.'}
+                    </p>
+                  </div>
+                </div>
 
-      {/* TAB: WEB ANALYTICS & STATISTIQUES */}
-      <Suspense fallback={<AdminTabFallback />}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    to="/setup?preview=1"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+                  >
+                    <ExternalLink className="size-3.5 text-primary" />
+                    <span>Assistant 1er lancement</span>
+                  </Link>
+                  {checklist.totalPendingCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setChecklistExpanded((v) => !v)}
+                      className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                    >
+                      {checklistExpanded ? 'Masquer la liste' : 'Afficher la liste'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {checklist.totalPendingCount > 0 && checklistExpanded && (
+                <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                  {checklist.items
+                    .filter((item) => !item.completed)
+                    .map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card/90 p-3.5"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                                item.severity === 'required'
+                                  ? 'bg-red-500/20 text-red-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {item.severity === 'required' ? 'Requis' : 'Recommandé'}
+                            </span>
+                            <span className="text-[11px] font-medium text-muted-foreground">
+                              {TAB_TITLE_MAP[item.tab as AdminTab]?.replace('Administration · ', '') ||
+                                item.tab}
+                            </span>
+                          </div>
+                          <p className="text-xs font-semibold text-foreground">{item.label}</p>
+                          <p className="text-[11px] leading-relaxed text-muted-foreground">
+                            {item.description}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigateToChecklistItem(item.tab as AdminTab, item.sectionId)
+                          }
+                          className="inline-flex w-fit items-center gap-1.5 rounded-md bg-primary/15 px-2.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
+                        >
+                          <span>Configurer</span>
+                          <ArrowRight className="size-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {showOnlineNowModal && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Utilisateurs et visiteurs en ligne maintenant"
+              onClick={() => setShowOnlineNowModal(false)}
+            >
+              <div
+                className="relative max-h-[88vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-2xl sm:p-6"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowOnlineNowModal(false)}
+                  aria-label="Fermer"
+                  className="absolute top-4 right-4 grid size-8 place-items-center rounded-lg border border-border bg-background text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-4" />
+                </button>
+                <Suspense fallback={<AdminTabFallback />}>
+                  <OnlineNowPanel compact onNavigate={() => setShowOnlineNowModal(false)} />
+                </Suspense>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: WEB ANALYTICS & STATISTIQUES */}
+          <Suspense fallback={<AdminTabFallback />}>
         {tab === 'analytics' && <AdminAnalyticsTab />}
 
         {/* TAB: PLAY REPORT */}
@@ -950,6 +1215,12 @@ export function AdminPage() {
 
         {/* TAB: LIVE TV (IPTV-ORG / M3U) */}
         {tab === 'tv' && <AdminTvTab onOpenMenus={() => setTab('navigation')} />}
+
+        {/* TAB: ADS (<head> / </body>) & SMARTLINK */}
+        {tab === 'ads' && <AdminAdsTab />}
+
+        {/* TAB: CACHE MANAGEMENT & PWA SYNC */}
+        {tab === 'cache' && <AdminCacheTab />}
 
         {/* TAB: BROKEN REPORTS & MISSING TITLE REQUESTS */}
         {tab === 'requests' && <AdminRequestsTab />}
@@ -2315,6 +2586,8 @@ export function AdminPage() {
           )}
         </section>
       )}
+        </div>
+      </div>
     </main>
   );
 }

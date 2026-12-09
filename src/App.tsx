@@ -22,6 +22,8 @@ import { PopupManager } from './components/PopupManager';
 import { WebPushAutoPrompt } from './components/WebPushAutoPrompt';
 import { AppErrorBoundary } from './components/ErrorBoundary';
 import { SiteProtectionGuard } from './components/SiteProtectionGuard';
+import { AdTagsManager } from './components/AdTagsManager';
+import { CacheSyncManager } from './components/CacheSyncManager';
 import { unlockScreenOrientation } from './lib/orientation';
 import type { MenuLinkConfig } from './shared/types';
 
@@ -188,6 +190,8 @@ function AppShell() {
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip bg-background text-foreground pb-24 md:pb-0">
       <ScrollToTop />
+      <CacheSyncManager />
+      <AdTagsManager />
       <SiteProtectionGuard />
       <AnalyticsTracker />
       <OfflineIndicator />

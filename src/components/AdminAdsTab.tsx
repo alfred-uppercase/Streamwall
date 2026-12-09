@@ -1,0 +1,539 @@
+import React, { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  CheckCircle2,
+  Code2,
+  ExternalLink,
+  Info,
+  Megaphone,
+  Play,
+  RotateCcw,
+  Save,
+  Shield,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import type { AdsAudienceRule, AdsConfig, SmartlinkTriggerMode } from '../shared/types';
+import { api } from '../lib/client';
+
+const AUDIENCE_OPTIONS: { value: AdsAudienceRule; label: string; hint: string }[] = [
+  {
+    value: 'guests_and_free',
+    label: 'Visiteurs sans compte + Membres gratuits (Recommandé)',
+    hint: 'Désactivé automatiquement pour les abonnés Pro et les administrateurs.',
+  },
+  {
+    value: 'guests',
+    label: 'Visiteurs sans compte uniquement',
+    hint: 'Aucune publicité dès que l’utilisateur est connecté.',
+  },
+  {
+    value: 'free',
+    label: 'Membres gratuits connectés uniquement',
+    hint: 'Affiché uniquement aux comptes gratuits.',
+  },
+  {
+    value: 'all_except_pro',
+    label: 'Tout le monde sauf membres Pro',
+    hint: 'Cible tous les visiteurs et membres non-Pro.',
+  },
+  {
+    value: 'all',
+    label: 'Tous les utilisateurs (y compris Pro)',
+    hint: 'Utile uniquement pour des balises analytiques ou de vérification.',
+  },
+];
+
+const TRIGGER_MODE_OPTIONS: { value: SmartlinkTriggerMode; label: string; hint: string }[] = [
+  {
+    value: 'per_item',
+    label: '1 fois par film / série (valable 30 min)',
+    hint: '1er clic ouvre le Smartlink, 2e clic lance la vidéo ; fluide sur les épisodes.',
+  },
+  {
+    value: 'cooldown_minutes',
+    label: 'Intervalle minuté global (toutes les N minutes)',
+    hint: 'Déclenche le Smartlink au maximum une fois par fenêtre temporelle sur tout le site.',
+  },
+  {
+    value: 'per_session',
+    label: '1 fois par session navigateur',
+    hint: 'Une seule ouverture de Smartlink tant que l’onglet / session reste ouvert.',
+  },
+];
+
+const DEFAULT_DRAFT: AdsConfig = {
+  enabled: false,
+  excludeAdminRoutes: true,
+  audience: 'guests_and_free',
+  headEnabled: false,
+  headCode: '',
+  bodyEnabled: false,
+  bodyCode: '',
+  smartlink: {
+    enabled: false,
+    url: '',
+    audience: 'guests_and_free',
+    triggerMode: 'per_item',
+    cooldownMinutes: 15,
+    noticeTitle: 'Soutenez le site gratuitement',
+    noticeMessage:
+      'Pour garder le site gratuit, nous allons ouvrir un onglet publicitaire au premier clic. Cliquez une deuxième fois pour lancer votre vidéo.',
+    firstClickLabel: 'Continuer vers la lecture (1/2)',
+    secondClickLabel: 'Lancer la vidéo (Prêt · 2/2)',
+    openInNewTab: true,
+  },
+  updatedAt: '',
+};
+
+export function AdminAdsTab() {
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState<AdsConfig>(DEFAULT_DRAFT);
+  const [initialized, setInitialized] = useState(false);
+  const [previewStep, setPreviewStep] = useState<1 | 2>(1);
+
+  const adsQuery = useQuery({
+    queryKey: ['admin-ads'],
+    queryFn: () => api.adminAds(),
+  });
+
+  useEffect(() => {
+    if (adsQuery.data?.config && !initialized) {
+      setDraft(adsQuery.data.config);
+      setInitialized(true);
+    }
+  }, [adsQuery.data?.config, initialized]);
+
+  const saveMutation = useMutation({
+    mutationFn: (payload: AdsConfig) => api.adminSaveAds(payload),
+    onSuccess: (res) => {
+      setDraft(res.config);
+      void queryClient.invalidateQueries({ queryKey: ['admin-ads'] });
+      void queryClient.invalidateQueries({ queryKey: ['ads-config'] });
+      void queryClient.invalidateQueries({ queryKey: ['site-config'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-cache'] });
+      toast.success('Publicités & Smartlink enregistrés et propagés aux navigateurs');
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Enregistrement impossible');
+    },
+  });
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    saveMutation.mutate(draft);
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-6">
+      {/* Header & Master Switches */}
+      <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
+          <div className="flex items-start gap-3">
+            <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background text-primary">
+              <Megaphone className="size-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-lg font-semibold text-foreground">
+                Système Publicitaire, Balises & Smartlink
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Injectez des balises <code className="font-mono text-primary">&lt;head&gt;</code> /{' '}
+                <code className="font-mono text-primary">&lt;/body&gt;</code> et activez le
+                Smartlink en 2 clics au lancement des vidéos.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={saveMutation.isPending}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <Save className="size-4" />
+            <span>{saveMutation.isPending ? 'Enregistrement…' : 'Enregistrer la configuration'}</span>
+          </button>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <label className="flex items-start gap-3 rounded-lg border border-border bg-background/60 p-4 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draft.enabled}
+              onChange={(e) => setDraft((prev) => ({ ...prev, enabled: e.target.checked }))}
+              className="mt-1 size-4 accent-primary"
+            />
+            <div>
+              <span className="block text-sm font-semibold text-foreground">
+                Activer l’injection des balises publicitaires
+              </span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                Diffuse les scripts &lt;head&gt; et &lt;/body&gt; selon l’audience ci-contre.
+              </span>
+            </div>
+          </label>
+
+          <label className="flex items-start gap-3 rounded-lg border border-border bg-background/60 p-4 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draft.excludeAdminRoutes}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, excludeAdminRoutes: e.target.checked }))
+              }
+              className="mt-1 size-4 accent-primary"
+            />
+            <div>
+              <span className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                <Shield className="size-3.5 text-emerald-400" />
+                <span>Protéger /admin et /setup (Recommandé)</span>
+              </span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                N’injecte jamais de scripts tiers ni de Smartlink dans la console d’administration.
+              </span>
+            </div>
+          </label>
+        </div>
+
+        <label className="block text-sm">
+          <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+            Audience des scripts &lt;head&gt; et &lt;/body&gt;
+          </span>
+          <select
+            value={draft.audience}
+            onChange={(e) =>
+              setDraft((prev) => ({ ...prev, audience: e.target.value as AdsAudienceRule }))
+            }
+            className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none"
+          >
+            {AUDIENCE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <span className="mt-1 block text-xs text-muted-foreground">
+            {AUDIENCE_OPTIONS.find((o) => o.value === draft.audience)?.hint}
+          </span>
+        </label>
+      </section>
+
+      {/* Head & Body Tag Editors */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-border bg-card p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Code2 className="size-4 text-primary" />
+              <h3 className="font-display text-base font-semibold text-foreground">
+                Code dans <code className="font-mono text-primary">&lt;head&gt;</code>
+              </h3>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.headEnabled}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, headEnabled: e.target.checked }))
+                }
+                className="size-4 accent-primary"
+              />
+              <span>Activer</span>
+            </label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Idéal pour balises de vérification (<code className="font-mono">&lt;meta&gt;</code>),
+            AdSense, Monetag ou scripts globaux à charger dans l’en-tête.
+          </p>
+          <textarea
+            rows={8}
+            value={draft.headCode}
+            onChange={(e) => setDraft((prev) => ({ ...prev, headCode: e.target.value }))}
+            placeholder={'<meta name="monetag" content="..." />\n<script async src="https://..."></script>'}
+            spellCheck={false}
+            className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-xs leading-relaxed text-foreground focus:border-primary focus:outline-none"
+          />
+          <p className="text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+            {draft.headCode.length.toLocaleString('fr-FR')} / 50 000 caractères
+          </p>
+        </section>
+
+        <section className="rounded-xl border border-border bg-card p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Code2 className="size-4 text-primary" />
+              <h3 className="font-display text-base font-semibold text-foreground">
+                Code avant fermeture <code className="font-mono text-primary">&lt;/body&gt;</code>
+              </h3>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.bodyEnabled}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, bodyEnabled: e.target.checked }))
+                }
+                className="size-4 accent-primary"
+              />
+              <span>Activer</span>
+            </label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Idéal pour Popunder, Social Bar, scripts bannière ou trackers chargés en fin de page.
+          </p>
+          <textarea
+            rows={8}
+            value={draft.bodyCode}
+            onChange={(e) => setDraft((prev) => ({ ...prev, bodyCode: e.target.value }))}
+            placeholder={'<script src="https://exemple.com/social-bar.js" async></script>'}
+            spellCheck={false}
+            className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-xs leading-relaxed text-foreground focus:border-primary focus:outline-none"
+          />
+          <p className="text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+            {draft.bodyCode.length.toLocaleString('fr-FR')} / 50 000 caractères
+          </p>
+        </section>
+      </div>
+
+      {/* Smartlink 2-Click Video Gate */}
+      <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
+          <div>
+            <h3 className="font-display text-base font-semibold text-foreground">
+              Smartlink au lancement des vidéos (Règle des 2 clics)
+            </h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Avertit le visiteur avant de lancer la lecture : le 1er clic sur « Regarder » ouvre
+              l’onglet publicitaire Smartlink, et le 2e clic démarre immédiatement la vidéo.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3.5 py-2 text-xs font-semibold text-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draft.smartlink.enabled}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  smartlink: { ...prev.smartlink, enabled: e.target.checked },
+                }))
+              }
+              className="size-4 accent-primary"
+            />
+            <span>Activer le Smartlink</span>
+          </label>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <label className="block text-sm md:col-span-2">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              URL du Smartlink (https://...)
+            </span>
+            <input
+              type="url"
+              value={draft.smartlink.url}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  smartlink: { ...prev.smartlink, url: e.target.value },
+                }))
+              }
+              placeholder="https://votre-regie-pub.com/smartlink/..."
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Qui doit passer par le Smartlink ?
+            </span>
+            <select
+              value={draft.smartlink.audience}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  smartlink: {
+                    ...prev.smartlink,
+                    audience: e.target.value as AdsAudienceRule,
+                  },
+                }))
+              }
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none"
+            >
+              {AUDIENCE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-sm">
+              <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                Fréquence d’ouverture
+              </span>
+              <select
+                value={draft.smartlink.triggerMode}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    smartlink: {
+                      ...prev.smartlink,
+                      triggerMode: e.target.value as SmartlinkTriggerMode,
+                    },
+                  }))
+                }
+                className="w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none"
+              >
+                {TRIGGER_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block text-sm">
+              <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                Délai (minutes)
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={1440}
+                disabled={draft.smartlink.triggerMode !== 'cooldown_minutes'}
+                value={draft.smartlink.cooldownMinutes}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    smartlink: {
+                      ...prev.smartlink,
+                      cooldownMinutes: Math.max(1, Number(e.target.value) || 15),
+                    },
+                  }))
+                }
+                className="w-full rounded-lg border border-input bg-background px-3 py-2.5 font-mono text-sm text-foreground tabular-nums disabled:opacity-50 focus:border-primary focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Titre de l’avertissement utilisateur
+            </span>
+            <input
+              type="text"
+              maxLength={140}
+              value={draft.smartlink.noticeTitle}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  smartlink: { ...prev.smartlink, noticeTitle: e.target.value },
+                }))
+              }
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Libellé du 2e clic (bouton prêt à jouer)
+            </span>
+            <input
+              type="text"
+              maxLength={80}
+              value={draft.smartlink.secondClickLabel}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  smartlink: { ...prev.smartlink, secondClickLabel: e.target.value },
+                }))
+              }
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="block text-sm md:col-span-2">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Message d’avertissement affiché sous le bouton Regarder
+            </span>
+            <textarea
+              rows={2}
+              maxLength={450}
+              value={draft.smartlink.noticeMessage}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  smartlink: { ...prev.smartlink, noticeMessage: e.target.value },
+                }))
+              }
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+        </div>
+
+        {/* Live 2-Click Interactive Preview */}
+        <div className="rounded-xl border border-border bg-background/70 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-muted-foreground">
+              Aperçu du compteur sur le bouton Play (sans popup)
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreviewStep(1)}
+              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              <RotateCcw className="size-3" />
+              <span>Réinitialiser le test</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (previewStep === 1) {
+                  setPreviewStep(2);
+                } else {
+                  toast.success('2e clic : la vidéo se lance immédiatement !');
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 whitespace-nowrap"
+            >
+              <Play className="size-4 fill-current" />
+              <span>
+                {previewStep === 1
+                  ? 'Regarder maintenant'
+                  : draft.smartlink.secondClickLabel || 'Lancer la vidéo'}
+              </span>
+              <span className="tabular-nums">
+                {previewStep === 1 ? '1/2' : '2/2'}
+              </span>
+            </button>
+
+            {previewStep === 2 && draft.smartlink.url && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <ExternalLink className="size-3.5 text-primary" />
+                <span>Onglet pub ouvert discrètement : {draft.smartlink.url.slice(0, 48)}</span>
+              </span>
+            )}
+          </div>
+
+          <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            {previewStep === 1 ? (
+              <>
+                <Info className="size-3.5 shrink-0 text-amber-400" />
+                <span>{draft.smartlink.noticeMessage}</span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
+                <span>
+                  L’écran reste sur la page streaming — le compteur sur le bouton passe à{' '}
+                  <strong className="text-foreground">2/2</strong> pour lancer le film ou l’épisode.
+                </span>
+              </>
+            )}
+          </p>
+        </div>
+      </section>
+    </form>
+  );
+}

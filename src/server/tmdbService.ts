@@ -10,6 +10,10 @@ export function clearTmdbCache(): void {
   tmdbCache.clear();
 }
 
+export function getTmdbCacheSize(): number {
+  return tmdbCache.size;
+}
+
 function getCachedTmdb<T>(key: string): T | null {
   const entry = tmdbCache.get(key);
   if (!entry) return null;
