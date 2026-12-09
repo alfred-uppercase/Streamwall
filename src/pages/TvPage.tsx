@@ -174,6 +174,8 @@ export function TvPage() {
   const [playerStatus, setPlayerStatus] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
   const [playerError, setPlayerError] = useState<string | null>(null);
   const [floatingMini, setFloatingMini] = useState<boolean>(false);
+  const [mobilePinned, setMobilePinned] = useState<boolean>(false);
+  const [mobilePinDismissed, setMobilePinDismissed] = useState<boolean>(false);
   const [isListening, setIsListening] = useState<boolean>(false);
 
   const [guestFavoriteIds, setGuestFavoriteIds] = useState<string[]>(() =>
@@ -185,10 +187,46 @@ export function TvPage() {
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const playerBoxRef = useRef<HTMLDivElement>(null);
+  const playerSentinelRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const speechRef = useRef<SpeechRecognitionInstance | null>(null);
 
   useDocumentTitle('TV en direct');
+
+  useEffect(() => {
+    const updatePinState = () => {
+      const sentinel = playerSentinelRef.current;
+      const isMobileViewport = window.innerWidth < 1024;
+      if (!sentinel || !isMobileViewport || floatingMini || !activeChannel) {
+        setMobilePinned(false);
+        if (!isMobileViewport || window.scrollY <= 12) {
+          setMobilePinDismissed(false);
+        }
+        return;
+      }
+
+      const headerRect = document.querySelector('header')?.getBoundingClientRect();
+      const stickyThreshold = headerRect ? Math.max(56, Math.round(headerRect.bottom)) : 65;
+      const rect = sentinel.getBoundingClientRect();
+
+      if (rect.top >= stickyThreshold - 4) {
+        setMobilePinned(false);
+        setMobilePinDismissed(false);
+      } else if (!mobilePinDismissed) {
+        setMobilePinned(true);
+      } else {
+        setMobilePinned(false);
+      }
+    };
+
+    updatePinState();
+    window.addEventListener('scroll', updatePinState, { passive: true });
+    window.addEventListener('resize', updatePinState, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', updatePinState);
+      window.removeEventListener('resize', updatePinState);
+    };
+  }, [floatingMini, activeChannel, mobilePinDismissed]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -333,6 +371,7 @@ export function TvPage() {
       setUseProxyFallback(false);
       setPlayerError(null);
       setPlayerStatus('loading');
+      setMobilePinDismissed(false);
 
       if (isMember) {
         recordRecentMutation.mutate(channel.id);
@@ -619,24 +658,41 @@ export function TvPage() {
       <section aria-label="Lecteur TV en direct" className="grid gap-4 lg:grid-cols-12 lg:items-start">
         {/* Left/Top: Video Player + Active Channel Header + Quick Actions */}
         <div className="space-y-3 lg:col-span-8">
-          <div
-            ref={playerBoxRef}
-            className={
-              floatingMini
-                ? 'fixed bottom-20 right-3 z-50 w-72 overflow-hidden rounded-2xl border border-border bg-black shadow-2xl md:bottom-6 md:right-6 md:w-96'
-                : 'relative aspect-video w-full overflow-hidden rounded-2xl border border-border bg-black shadow-xl'
-            }
-          >
-            {floatingMini && (
-              <button
-                type="button"
-                onClick={() => setFloatingMini(false)}
-                aria-label="Agrandir le mini-lecteur"
-                className="absolute top-2 right-2 z-20 inline-flex size-8 items-center justify-center rounded-lg bg-black/75 text-white hover:bg-black"
-              >
-                <X className="size-4" />
-              </button>
-            )}
+          <div ref={playerSentinelRef} className="relative aspect-video w-full">
+            <div
+              ref={playerBoxRef}
+              className={
+                floatingMini
+                  ? 'fixed bottom-20 right-3 z-50 aspect-video w-72 overflow-hidden rounded-2xl border border-border bg-black shadow-2xl md:bottom-6 md:right-6 md:w-96'
+                  : mobilePinned
+                    ? 'fixed top-[65px] inset-x-0 z-30 aspect-video max-h-[36dvh] w-full overflow-hidden border-b border-border bg-black shadow-xl lg:static lg:max-h-none lg:rounded-2xl lg:border'
+                    : 'relative aspect-video w-full overflow-hidden rounded-2xl border border-border bg-black shadow-xl'
+              }
+            >
+              {floatingMini && (
+                <button
+                  type="button"
+                  onClick={() => setFloatingMini(false)}
+                  aria-label="Agrandir le mini-lecteur"
+                  className="absolute top-2 right-2 z-20 inline-flex size-8 items-center justify-center rounded-lg bg-black/75 text-white hover:bg-black"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
+
+              {!floatingMini && mobilePinned && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobilePinDismissed(true);
+                    setMobilePinned(false);
+                  }}
+                  aria-label="Détacher la vidéo du haut"
+                  className="absolute top-2 right-2 z-20 inline-flex size-8 items-center justify-center rounded-lg bg-black/70 text-white hover:bg-black lg:hidden"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
 
             <video
               ref={videoRef}
@@ -702,6 +758,7 @@ export function TvPage() {
                 </div>
               </div>
             )}
+            </div>
           </div>
 
           {/* Active Channel Info Card */}
@@ -842,25 +899,43 @@ export function TvPage() {
 
       {/* Filter & Search Toolbar */}
       <section aria-label="Filtres des chaînes TV" className="space-y-3 pt-1">
-        <div className="flex items-center gap-2.5">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Rechercher ..."
-              aria-label="Rechercher une chaîne TV"
-              className="h-11 w-full rounded-xl border border-input bg-card pr-9 pl-10 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-            />
-            {searchInput && (
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="flex w-full items-center gap-2 sm:min-w-0 sm:flex-1">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Rechercher une chaîne…"
+                aria-label="Rechercher une chaîne TV"
+                className="h-11 w-full rounded-xl border border-input bg-card pr-9 pl-10 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput('')}
+                  aria-label="Effacer la recherche"
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+
+            {speechSupported && (
               <button
                 type="button"
-                onClick={() => setSearchInput('')}
-                aria-label="Effacer la recherche"
-                className="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:text-foreground"
+                onClick={toggleVoiceSearch}
+                aria-label={isListening ? 'Arrêter la dictée vocale' : 'Recherche vocale'}
+                aria-pressed={isListening}
+                className={`inline-flex size-11 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                  isListening
+                    ? 'border-primary bg-primary/15 text-primary'
+                    : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                }`}
               >
-                <X className="size-3.5" />
+                {isListening ? <MicOff className="size-4.5" /> : <Mic className="size-4.5" />}
               </button>
             )}
           </div>
@@ -869,7 +944,7 @@ export function TvPage() {
             ariaLabel="Pays des chaînes"
             surface="card"
             tabular
-            className="h-11 w-44 shrink-0 rounded-xl sm:w-56"
+            className="h-11 w-full shrink-0 rounded-xl sm:w-56"
             value={effectiveCountry}
             onChange={(val) => {
               setSelectedCountry(val);
@@ -878,22 +953,6 @@ export function TvPage() {
             }}
             options={countryOptions}
           />
-
-          {speechSupported && (
-            <button
-              type="button"
-              onClick={toggleVoiceSearch}
-              aria-label={isListening ? 'Arrêter la dictée vocale' : 'Recherche vocale'}
-              aria-pressed={isListening}
-              className={`inline-flex size-11 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                isListening
-                  ? 'border-primary bg-primary/15 text-primary'
-                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {isListening ? <MicOff className="size-4.5" /> : <Mic className="size-4.5" />}
-            </button>
-          )}
         </div>
 
         {/* Horizontal Category Tabs */}
