@@ -651,7 +651,7 @@ export function csrfOriginCheckMiddleware(
     return;
   }
   const fullPath = `${req.baseUrl}${req.path}`;
-  if (fullPath === '/api/webhooks/crypto-gate') {
+  if (fullPath === '/api/webhooks/crypto-gate' || fullPath === '/api/webhooks/cryptopayr') {
     next();
     return;
   }

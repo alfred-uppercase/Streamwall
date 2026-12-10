@@ -998,6 +998,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ planId }),
     }),
+  checkoutCryptoPayr: (planId: string) =>
+    apiRequest<{ order: PaymentOrder }>('/api/billing/checkout/cryptopayr', {
+      method: 'POST',
+      body: JSON.stringify({ planId }),
+    }),
   checkoutManual: (payload: {
     planId: string;
     manualChannel: string;
@@ -1039,6 +1044,10 @@ export const api = {
     webhookSecret?: string;
     clearApiKey?: boolean;
     clearWebhookSecret?: boolean;
+    cryptoPayrApiKey?: string;
+    cryptoPayrWebhookSecret?: string;
+    clearCryptoPayrApiKey?: boolean;
+    clearCryptoPayrWebhookSecret?: boolean;
   }) =>
     apiRequest<{ secrets: AdminPaymentSecretsStatus; config: BillingConfig }>(
       '/api/admin/billing/secrets',

@@ -159,6 +159,7 @@ import {
   cleanupUserBillingData,
   countActiveDirectoryUsers,
   createCryptoGateOrder,
+  createCryptoPayrOrder,
   createManualOrder,
   deletePlan,
   deletePromoCode,
@@ -190,6 +191,7 @@ import {
   setUserAvatarChoice,
   setUserTheme,
   syncPendingCryptoGateOrdersForUser,
+  syncPendingCryptoPayrOrdersForUser,
   unbanUser,
   updateAdminPaymentSecrets,
   updateBillingConfig,
@@ -197,6 +199,7 @@ import {
   upsertPromoCode,
   validatePromoCode,
   verifyAndProcessCryptoGateWebhook,
+  verifyAndProcessCryptoPayrWebhook,
 } from './src/server/billingStore.ts';
 import {
   cleanupUserNotifications,
@@ -1580,7 +1583,8 @@ function computeAdminSetupChecklist(): AdminSetupChecklist {
   const hasProPlan = plans.some((p) => p.tier === 'pro' && p.active);
   const paymentConfigured =
     billingCfg.manualPaymentEnabled ||
-    (billingCfg.cryptoGateEnabled && billingSecrets.apiKeyConfigured);
+    (billingCfg.cryptoGateEnabled && billingSecrets.apiKeyConfigured) ||
+    (billingCfg.cryptoPayrEnabled && billingSecrets.cryptoPayrApiKeyConfigured);
   const guestFilmPlayer = (db.settings.players?.player_guest_film || '').trim();
   const guestSeriePlayer = (db.settings.players?.player_guest_serie || '').trim();
   const homeSectionsEnabled = listHomeSections(true).some((s) => s.enabled);
@@ -1674,8 +1678,8 @@ function computeAdminSetupChecklist(): AdminSetupChecklist {
       tab: 'offers',
       sectionId: 'admin-offers-payments',
       fieldKey: 'paymentGateway',
-      label: 'Passerelle de paiement (Carte/Crypto ou Manuel)',
-      description: 'Configurez votre clé CryptoGate ou vos instructions Mobile Money/Virement pour les offres Pro.',
+      label: 'Passerelle de paiement (CryptoGate, CryptoPayr ou Manuel)',
+      description: 'Configurez votre clé CryptoGate / CryptoPayr ou vos instructions Mobile Money/Virement pour les offres Pro.',
       severity: hasProPlan ? 'recommended' : 'recommended',
       completed: paymentConfigured,
     },
@@ -1725,6 +1729,7 @@ function computeAdminSetupChecklist(): AdminSetupChecklist {
     smtpFromEmail: !smtpStatus.fromEmail?.trim(),
     freeOffer: !freeOfferActive,
     cryptoGateApiKey: billingCfg.cryptoGateEnabled && !billingSecrets.apiKeyConfigured,
+    cryptoPayrApiKey: billingCfg.cryptoPayrEnabled && !billingSecrets.cryptoPayrApiKeyConfigured,
     guestFilmPlayer: !guestFilmPlayer,
     guestSeriePlayer: !guestSeriePlayer,
   };
@@ -2818,6 +2823,28 @@ export async function createApiApp(): Promise<express.Express> {
           ''
       );
       const outcome = verifyAndProcessCryptoGateWebhook({ rawBody, signatureHeader: sigHeader });
+      res.status(outcome.status).json({ ok: outcome.ok, message: outcome.message });
+    }
+  );
+
+  // CryptoPayr webhook MUST read raw request body before express.json() for HMAC-SHA256 verification
+  app.post(
+    '/api/webhooks/cryptopayr',
+    express.raw({ type: '*/*', limit: '256kb' }),
+    (req, res) => {
+      const rawBody = Buffer.isBuffer(req.body)
+        ? req.body.toString('utf8')
+        : typeof req.body === 'string'
+          ? req.body
+          : JSON.stringify(req.body ?? {});
+      const sigHeader = String(
+        req.headers['x-cryptopayr-signature'] ||
+          req.headers['x-webhook-signature'] ||
+          req.headers['x-signature'] ||
+          req.headers['x-hub-signature-256'] ||
+          ''
+      );
+      const outcome = verifyAndProcessCryptoPayrWebhook({ rawBody, signatureHeader: sigHeader });
       res.status(outcome.status).json({ ok: outcome.ok, message: outcome.message });
     }
   );
@@ -8705,7 +8732,10 @@ export async function createApiApp(): Promise<express.Express> {
       res.status(401).json({ error: 'Connexion requise' });
       return;
     }
-    await syncPendingCryptoGateOrdersForUser(auth.user.id);
+    await Promise.all([
+      syncPendingCryptoGateOrdersForUser(auth.user.id),
+      syncPendingCryptoPayrOrdersForUser(auth.user.id),
+    ]);
     res.json({
       subscription: getUserSubscription(auth.user.id),
       orders: listUserOrders(auth.user.id),
@@ -8731,6 +8761,35 @@ export async function createApiApp(): Promise<express.Express> {
     });
     if (result.error || !result.order) {
       res.status(400).json({ error: result.error || 'Paiement impossible.' });
+      return;
+    }
+    res.json({ order: result.order });
+  });
+
+  app.post('/api/billing/checkout/cryptopayr', async (req, res) => {
+    const auth = await resolveAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Connexion requise' });
+      return;
+    }
+    const rl = consumeRateLimit(`checkout_cryptopayr:${auth.user.id}`, 12, 60_000);
+    if (!rl.allowed) {
+      res.status(429).json({ error: 'Trop de tentatives de paiement. Patientez quelques instants.' });
+      return;
+    }
+    const planId = String(req.body?.planId ?? '').trim();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0];
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0];
+    const originUrl = process.env.APP_URL || (host ? `${proto}://${host}` : '');
+    const result = await createCryptoPayrOrder({
+      userId: auth.user.id,
+      username: auth.user.username,
+      userEmail: auth.user.email,
+      planId,
+      originUrl,
+    });
+    if (result.error || !result.order) {
+      res.status(400).json({ error: result.error || 'Paiement CryptoPayr impossible.' });
       return;
     }
     res.json({ order: result.order });
@@ -9007,6 +9066,14 @@ export async function createApiApp(): Promise<express.Express> {
       webhookSecret: typeof body.webhookSecret === 'string' ? body.webhookSecret : undefined,
       clearApiKey: body.clearApiKey === true,
       clearWebhookSecret: body.clearWebhookSecret === true,
+      cryptoPayrApiKey:
+        typeof body.cryptoPayrApiKey === 'string' ? body.cryptoPayrApiKey : undefined,
+      cryptoPayrWebhookSecret:
+        typeof body.cryptoPayrWebhookSecret === 'string'
+          ? body.cryptoPayrWebhookSecret
+          : undefined,
+      clearCryptoPayrApiKey: body.clearCryptoPayrApiKey === true,
+      clearCryptoPayrWebhookSecret: body.clearCryptoPayrWebhookSecret === true,
     });
     res.json({
       secrets,

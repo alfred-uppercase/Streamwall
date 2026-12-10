@@ -183,7 +183,7 @@ export interface WatchEventRecord {
 
 export type PlanTier = 'free' | 'pro';
 export type BillingCycle = 'none' | 'monthly' | 'quarterly' | 'yearly' | 'lifetime' | 'custom';
-export type PaymentMethod = 'crypto_gate' | 'manual';
+export type PaymentMethod = 'crypto_gate' | 'cryptopayr' | 'manual';
 export type PaymentOrderStatus = 'pending' | 'paid' | 'rejected' | 'expired';
 
 export interface PlanPlayers {
@@ -230,7 +230,7 @@ export interface UserSubscription {
   startsAt?: string | null;
   expiresAt: string | null;
   autoRenew: boolean;
-  source: 'free' | 'admin_manual' | 'crypto_gate' | 'manual_payment' | 'promo_code';
+  source: 'free' | 'admin_manual' | 'crypto_gate' | 'cryptopayr' | 'manual_payment' | 'promo_code';
   status: 'active' | 'expired';
   updatedAt: string;
   queued?: QueuedSubscription[];
@@ -261,6 +261,8 @@ export interface PaymentOrder {
 export interface BillingConfig {
   cryptoGateConfigured: boolean;
   cryptoGateEnabled: boolean;
+  cryptoPayrConfigured: boolean;
+  cryptoPayrEnabled: boolean;
   manualPaymentEnabled: boolean;
   manualPaymentTitle: string;
   manualPaymentInstructions: string;
@@ -297,6 +299,10 @@ export interface AdminPaymentSecretsStatus {
   apiKeyMask: string;
   webhookConfigured: boolean;
   webhookMask: string;
+  cryptoPayrApiKeyConfigured: boolean;
+  cryptoPayrApiKeyMask: string;
+  cryptoPayrWebhookConfigured: boolean;
+  cryptoPayrWebhookMask: string;
 }
 
 export type EmailProvider = 'smtp' | 'resend' | 'brevo';

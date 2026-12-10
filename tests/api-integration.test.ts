@@ -4302,4 +4302,194 @@ test('Cache management endpoints enforce admin auth, validate purge scope, and b
   assert.equal(siteAfter.cacheVersion, purgeJson.stats.version);
 });
 
+test('CryptoPayr admin secrets, authenticated checkout, and raw-body HMAC webhook activate Pro cleanly', async () => {
+  const cryptoMod = await import('node:crypto');
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string; user: { id: string } };
+  const memberAuth = (await memberLogin.json()) as { token: string; user: { id: string } };
+
+  const prevBillingRes = await fetch(`${baseUrl}/api/admin/billing`, {
+    headers: { Authorization: `Bearer ${adminAuth.token}` },
+  });
+  const prevBilling = (await prevBillingRes.json()) as {
+    config: { cryptoPayrEnabled: boolean };
+  };
+
+  // Non-admin cannot set CryptoPayr API keys
+  const forbiddenSecret = await fetch(`${baseUrl}/api/admin/billing/secrets`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${memberAuth.token}`,
+    },
+    body: JSON.stringify({ cryptoPayrApiKey: 'cpr_stolen_key' }),
+  });
+  assert.equal(forbiddenSecret.status, 403);
+
+  const realFetch = globalThis.fetch;
+  try {
+    // 1. Admin configures CryptoPayr API key & enables gateway
+    const secretSaveRes = await realFetch(`${baseUrl}/api/admin/billing/secrets`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        cryptoPayrApiKey: 'cpr_integ_secret_key_alpha_9999',
+      }),
+    });
+    assert.equal(secretSaveRes.status, 200);
+    const secretSaveJson = (await secretSaveRes.json()) as {
+      secrets: { cryptoPayrApiKeyConfigured: boolean; cryptoPayrApiKeyMask: string };
+      config: { cryptoPayrConfigured: boolean };
+    };
+    assert.equal(secretSaveJson.secrets.cryptoPayrApiKeyConfigured, true);
+    assert.ok(!secretSaveJson.secrets.cryptoPayrApiKeyMask.includes('alpha_9999'));
+    assert.equal(secretSaveJson.config.cryptoPayrConfigured, true);
+
+    const enableRes = await realFetch(`${baseUrl}/api/admin/billing/config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ cryptoPayrEnabled: true }),
+    });
+    assert.equal(enableRes.status, 200);
+
+    // Public plans endpoint exposes enabled status without leaking secrets
+    const plansRes = await realFetch(`${baseUrl}/api/billing/plans`);
+    const plansText = await plansRes.text();
+    assert.ok(!plansText.includes('cpr_integ_secret_key_alpha_9999'));
+    const plansJson = JSON.parse(plansText) as {
+      config: { cryptoPayrEnabled: boolean; cryptoPayrConfigured: boolean };
+    };
+    assert.equal(plansJson.config.cryptoPayrEnabled, true);
+    assert.equal(plansJson.config.cryptoPayrConfigured, true);
+
+    // 2. Member creates CryptoPayr checkout (upstream mocked)
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (target === 'https://cryptopayr.com/api/v1/payment/create') {
+        const headers = new Headers(init?.headers);
+        assert.equal(headers.get('authorization'), 'Bearer cpr_integ_secret_key_alpha_9999');
+        const body = JSON.parse(String(init?.body || '{}')) as { order_id?: string };
+        return new Response(
+          JSON.stringify({
+            id: `cpr_ext_${body.order_id}`,
+            checkout_url: `https://cryptopayr.com/payment/cpr_ext_${body.order_id}`,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+
+    const checkoutRes = await realFetch(`${baseUrl}/api/billing/checkout/cryptopayr`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberAuth.token}`,
+      },
+      body: JSON.stringify({ planId: 'pro' }),
+    });
+    assert.equal(checkoutRes.status, 200);
+    const checkoutJson = (await checkoutRes.json()) as {
+      order: { id: string; method: string; status: string; checkoutUrl: string; amount: number; currency: string };
+    };
+    assert.equal(checkoutJson.order.method, 'cryptopayr');
+    assert.equal(checkoutJson.order.status, 'pending');
+    assert.ok(checkoutJson.order.checkoutUrl.startsWith('https://cryptopayr.com/payment/'));
+
+    // 3. Forged webhook fails with 401
+    const webhookBody = JSON.stringify({
+      order_id: checkoutJson.order.id,
+      payment_id: `cpr_ext_${checkoutJson.order.id}`,
+      status: 'COMPLETED',
+      amount: checkoutJson.order.amount,
+      currency: checkoutJson.order.currency,
+    });
+    const badHook = await realFetch(`${baseUrl}/api/webhooks/cryptopayr`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CryptoPayr-Signature': 'forged_sig',
+      },
+      body: webhookBody,
+    });
+    assert.equal(badHook.status, 401);
+
+    // 4. Valid HMAC-SHA256 webhook (signed with API key) succeeds and activates Pro
+    const validSig = cryptoMod
+      .createHmac('sha256', 'cpr_integ_secret_key_alpha_9999')
+      .update(webhookBody, 'utf8')
+      .digest('hex');
+
+    const goodHook = await realFetch(`${baseUrl}/api/webhooks/cryptopayr`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CryptoPayr-Signature': validSig,
+      },
+      body: webhookBody,
+    });
+    assert.equal(goodHook.status, 200);
+
+    const meRes = await realFetch(`${baseUrl}/api/billing/me`, {
+      headers: { Authorization: `Bearer ${memberAuth.token}` },
+    });
+    assert.equal(meRes.status, 200);
+    const meJson = (await meRes.json()) as {
+      subscription: { tier: string; source: string };
+      orders: Array<{ id: string; status: string }>;
+    };
+    assert.equal(meJson.subscription.tier, 'pro');
+    assert.equal(meJson.subscription.source, 'cryptopayr');
+    assert.equal(meJson.orders.find((o) => o.id === checkoutJson.order.id)?.status, 'paid');
+  } finally {
+    globalThis.fetch = realFetch;
+    await realFetch(`${baseUrl}/api/admin/users/${encodeURIComponent(memberAuth.user.id)}/subscription`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ planId: 'free', replaceExisting: true }),
+    });
+    await realFetch(`${baseUrl}/api/admin/billing/secrets`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        clearCryptoPayrApiKey: true,
+        clearCryptoPayrWebhookSecret: true,
+      }),
+    });
+    await realFetch(`${baseUrl}/api/admin/billing/config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ cryptoPayrEnabled: prevBilling.config.cryptoPayrEnabled }),
+    });
+  }
+});
+
+
 

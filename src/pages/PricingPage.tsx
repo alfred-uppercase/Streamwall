@@ -93,13 +93,18 @@ export function PricingPage() {
     enabled: isMember,
     refetchInterval: (query) => {
       const list = query.state.data?.orders ?? [];
-      return list.some((o) => o.status === 'pending' && o.method === 'crypto_gate') ? 4000 : false;
+      return list.some(
+        (o) => o.status === 'pending' && (o.method === 'crypto_gate' || o.method === 'cryptopayr')
+      )
+        ? 4000
+        : false;
     },
   });
 
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
-  const [paymentTab, setPaymentTab] = useState<'crypto_gate' | 'manual'>('crypto_gate');
+  const [paymentTab, setPaymentTab] = useState<'crypto_gate' | 'cryptopayr' | 'manual'>('crypto_gate');
   const [cryptoOrder, setCryptoOrder] = useState<PaymentOrder | null>(null);
+  const [cryptoPayrOrder, setCryptoPayrOrder] = useState<PaymentOrder | null>(null);
 
   const [manualChannel, setManualChannel] = useState('MVola / Mobile Money');
   const [manualReference, setManualReference] = useState('');
@@ -114,10 +119,16 @@ export function PricingPage() {
 
   useEffect(() => {
     if (!config) return;
-    if (!config.cryptoGateEnabled && config.manualPaymentEnabled) {
+    if (config.cryptoGateEnabled && config.cryptoGateConfigured) {
+      setPaymentTab('crypto_gate');
+    } else if (config.cryptoPayrEnabled && config.cryptoPayrConfigured) {
+      setPaymentTab('cryptopayr');
+    } else if (config.manualPaymentEnabled) {
       setPaymentTab('manual');
-    } else if (config.cryptoGateEnabled && !config.cryptoGateConfigured && config.manualPaymentEnabled) {
-      setPaymentTab('manual');
+    } else if (config.cryptoGateEnabled) {
+      setPaymentTab('crypto_gate');
+    } else if (config.cryptoPayrEnabled) {
+      setPaymentTab('cryptopayr');
     }
   }, [config]);
 
@@ -173,6 +184,23 @@ export function PricingPage() {
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Échec de création du paiement.');
+    },
+  });
+
+  const cryptoPayrMutation = useMutation({
+    mutationFn: (planId: string) => api.checkoutCryptoPayr(planId),
+    onSuccess: (res) => {
+      setCryptoPayrOrder(res.order);
+      void queryClient.invalidateQueries({ queryKey: ['billing-me'] });
+      if (res.order.checkoutUrl) {
+        openInNewTab(res.order.checkoutUrl);
+        toast.success('Page CryptoPayr ouverte dans un nouvel onglet. Activation Pro automatique dès confirmation.');
+      } else {
+        toast.success('Lien de paiement CryptoPayr prêt.');
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Échec de création du paiement CryptoPayr.');
     },
   });
 
@@ -386,6 +414,7 @@ export function PricingPage() {
                         onClick={() => {
                           setSelectedPlanId(plan.id);
                           setCryptoOrder(null);
+                          setCryptoPayrOrder(null);
                         }}
                         className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-opacity hover:opacity-90 whitespace-nowrap ${
                           isSelected
@@ -463,7 +492,7 @@ export function PricingPage() {
             <div
               role="tablist"
               aria-label="Moyen de paiement"
-              className="inline-flex items-center gap-1 rounded-lg border border-border bg-background p-1"
+              className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-background p-1"
             >
               {config.cryptoGateEnabled && (
                 <button
@@ -479,6 +508,22 @@ export function PricingPage() {
                 >
                   <CreditCard className="size-3.5" />
                   <span>Par Carte ou Crypto</span>
+                </button>
+              )}
+              {config.cryptoPayrEnabled && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={paymentTab === 'cryptopayr'}
+                  onClick={() => setPaymentTab('cryptopayr')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    paymentTab === 'cryptopayr'
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <ShieldCheck className="size-3.5" />
+                  <span>CryptoPayr</span>
                 </button>
               )}
               {config.manualPaymentEnabled && (
@@ -500,7 +545,7 @@ export function PricingPage() {
             </div>
           </div>
 
-          {!config.cryptoGateEnabled && !config.manualPaymentEnabled ? (
+          {!config.cryptoGateEnabled && !config.cryptoPayrEnabled && !config.manualPaymentEnabled ? (
             <p className="text-sm text-muted-foreground">
               Aucun moyen de paiement en ligne n’est activé actuellement. Contactez un administrateur pour activer votre accès Pro manuellement.
             </p>
@@ -522,7 +567,7 @@ export function PricingPage() {
                 <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                   <span>
-                    Le paiement automatisé Par Carte ou Crypto est momentanément indisponible. Utilisez l’onglet « Paiement manuel » en attendant.
+                    Le paiement automatisé Par Carte ou Crypto est momentanément indisponible. Utilisez un autre moyen de paiement en attendant.
                   </span>
                 </div>
               )}
@@ -551,6 +596,57 @@ export function PricingPage() {
                   >
                     <ExternalLink className="size-4" />
                     <span>Ouvrir la page de paiement</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : paymentTab === 'cryptopayr' && config.cryptoPayrEnabled ? (
+            <div className="space-y-4">
+              <div className="flex items-start gap-3 rounded-lg border border-border bg-background p-4">
+                <ShieldCheck className="mt-0.5 size-5 shrink-0 text-primary" />
+                <div className="space-y-1 text-sm">
+                  <p className="font-semibold text-foreground">
+                    Paiement Crypto automatisé via CryptoPayr
+                  </p>
+                  <p className="text-muted-foreground">
+                    Payez en cryptomonnaie directement via la page sécurisée CryptoPayr. Votre accès Pro et votre lecteur dédié sont débloqués automatiquement dès confirmation sur la blockchain.
+                  </p>
+                </div>
+              </div>
+
+              {!config.cryptoPayrConfigured && (
+                <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                  <span>
+                    La passerelle CryptoPayr n’est pas encore configurée. Utilisez un autre moyen de paiement en attendant.
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={cryptoPayrMutation.isPending || !config.cryptoPayrConfigured}
+                  onClick={() => cryptoPayrMutation.mutate(selectedPlan.id)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <ShieldCheck className="size-4" />
+                  <span>
+                    {cryptoPayrMutation.isPending
+                      ? 'Création du paiement…'
+                      : `Payer ${formatPrice(selectedPlan.price, selectedPlan.currency)} (CryptoPayr)`}
+                  </span>
+                </button>
+
+                {cryptoPayrOrder?.checkoutUrl && (
+                  <a
+                    href={cryptoPayrOrder.checkoutUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 rounded-lg border border-amber-400/60 bg-amber-400/15 px-4 py-2.5 text-sm font-semibold text-amber-300 hover:bg-amber-400/25 whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="size-4" />
+                    <span>Ouvrir le paiement CryptoPayr</span>
                   </a>
                 )}
               </div>
@@ -678,7 +774,11 @@ export function PricingPage() {
                       </td>
                       <td className="py-3 px-4 font-medium text-foreground">{ord.planName}</td>
                       <td className="py-3 px-4 text-xs text-muted-foreground">
-                        {ord.method === 'crypto_gate' ? 'Par Carte ou Crypto' : ord.manualChannel || 'Manuel'}
+                        {ord.method === 'crypto_gate'
+                          ? 'Par Carte ou Crypto'
+                          : ord.method === 'cryptopayr'
+                            ? 'CryptoPayr (Crypto)'
+                            : ord.manualChannel || 'Manuel'}
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-muted-foreground">
                         {ord.manualReference || (

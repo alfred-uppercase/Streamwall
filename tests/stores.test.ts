@@ -2069,3 +2069,138 @@ test('cacheManager registers module adapters, tracks entry counts, bumps cacheVe
   assert.ok(purgeAll.clearedScopes.includes('tv'));
 });
 
+test('billingStore manages CryptoPayr secrets, creates checkout safely, and verifies HMAC webhooks', async () => {
+  const cryptoMod = await import('node:crypto');
+  const {
+    createCryptoPayrOrder,
+    getAdminPaymentSecretsStatus,
+    getBillingConfig,
+    getUserSubscription,
+    assignUserPlan,
+    updateAdminPaymentSecrets,
+    updateBillingConfig,
+    verifyAndProcessCryptoPayrWebhook,
+  } = await import('../src/server/billingStore.ts');
+
+  const prevConfig = getBillingConfig();
+  const realFetch = globalThis.fetch;
+  const testUserId = `cpr-unit-${Date.now()}`;
+
+  try {
+    // 1. Configure secrets and check masking
+    const secStatus = updateAdminPaymentSecrets({
+      cryptoPayrApiKey: 'cpr_live_test_key_9876543210',
+      cryptoPayrWebhookSecret: 'cpr_whsec_unit_1234567890',
+    });
+    assert.equal(secStatus.cryptoPayrApiKeyConfigured, true);
+    assert.equal(secStatus.cryptoPayrWebhookConfigured, true);
+    assert.ok(!secStatus.cryptoPayrApiKeyMask.includes('9876543210'));
+    assert.ok(secStatus.cryptoPayrApiKeyMask.includes('••••'));
+
+    const cfg = updateBillingConfig({ cryptoPayrEnabled: true });
+    assert.equal(cfg.cryptoPayrEnabled, true);
+    assert.equal(cfg.cryptoPayrConfigured, true);
+
+    // 2. Reject unsafe redirect URLs returned from upstream
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ id: 'pay_xss', checkout_url: 'javascript:alert(1)' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const unsafeRes = await createCryptoPayrOrder({
+      userId: testUserId,
+      username: 'Tester',
+      userEmail: 'tester@example.com',
+      planId: 'pro',
+      originUrl: 'https://stream.example.com',
+    });
+    assert.ok(unsafeRes.error);
+    assert.equal(unsafeRes.order, undefined);
+
+    // 3. Successful checkout creation with valid HTTPS checkout_url
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const parsedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      assert.equal(parsedBody.currency, 'EUR');
+      assert.ok(typeof parsedBody.order_id === 'string' && String(parsedBody.order_id).startsWith('cpr_'));
+      assert.equal(parsedBody.webhook_url, 'https://stream.example.com/api/webhooks/cryptopayr');
+      return new Response(
+        JSON.stringify({
+          id: 'pay_valid_123',
+          checkout_url: 'https://cryptopayr.com/payment/pay_valid_123',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const okOrder = await createCryptoPayrOrder({
+      userId: testUserId,
+      username: 'Tester',
+      userEmail: 'tester@example.com',
+      planId: 'pro',
+      originUrl: 'https://stream.example.com',
+    });
+    assert.ok(okOrder.order);
+    assert.equal(okOrder.order.method, 'cryptopayr');
+    assert.equal(okOrder.order.status, 'pending');
+    assert.equal(okOrder.order.checkoutUrl, 'https://cryptopayr.com/payment/pay_valid_123');
+
+    // 4. Reject forged or missing webhook signature
+    const rawWebhookBody = JSON.stringify({
+      order_id: okOrder.order.id,
+      payment_id: 'pay_valid_123',
+      status: 'COMPLETED',
+      amount: okOrder.order.amount,
+      currency: okOrder.order.currency,
+    });
+    const forged = verifyAndProcessCryptoPayrWebhook({
+      rawBody: rawWebhookBody,
+      signatureHeader: 'deadbeef',
+    });
+    assert.equal(forged.ok, false);
+    assert.equal(forged.status, 401);
+    assert.equal(getUserSubscription(testUserId).tier, 'free');
+
+    // 5. Reject underpaid amount even with valid HMAC
+    const underpaidBody = JSON.stringify({
+      order_id: okOrder.order.id,
+      status: 'COMPLETED',
+      amount: 0.01,
+      currency: okOrder.order.currency,
+    });
+    const underpaidSig = cryptoMod
+      .createHmac('sha256', 'cpr_whsec_unit_1234567890')
+      .update(underpaidBody, 'utf8')
+      .digest('hex');
+    const underpaidRes = verifyAndProcessCryptoPayrWebhook({
+      rawBody: underpaidBody,
+      signatureHeader: underpaidSig,
+    });
+    assert.equal(underpaidRes.ok, false);
+    assert.equal(underpaidRes.status, 400);
+
+    // 6. Accept valid HMAC-SHA256 webhook and activate Pro
+    const validSig = cryptoMod
+      .createHmac('sha256', 'cpr_whsec_unit_1234567890')
+      .update(rawWebhookBody, 'utf8')
+      .digest('hex');
+    const verified = verifyAndProcessCryptoPayrWebhook({
+      rawBody: rawWebhookBody,
+      signatureHeader: validSig,
+    });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.status, 200);
+
+    const subAfter = getUserSubscription(testUserId);
+    assert.equal(subAfter.tier, 'pro');
+    assert.equal(subAfter.source, 'cryptopayr');
+  } finally {
+    globalThis.fetch = realFetch;
+    assignUserPlan({ userId: testUserId, planId: 'free', source: 'free', replaceExisting: true });
+    updateAdminPaymentSecrets({ clearCryptoPayrApiKey: true, clearCryptoPayrWebhookSecret: true });
+    updateBillingConfig({ cryptoPayrEnabled: prevConfig.cryptoPayrEnabled });
+    assert.equal(getAdminPaymentSecretsStatus().cryptoPayrApiKeyConfigured, false);
+  }
+});
+
+

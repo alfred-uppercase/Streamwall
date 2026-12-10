@@ -58,8 +58,11 @@ interface BillingDatabase {
   promoRedemptions?: Record<string, string[]>;
   cryptoGateApiKey?: string;
   cryptoGateWebhookSecret?: string;
+  cryptoPayrApiKey?: string;
+  cryptoPayrWebhookSecret?: string;
   config: {
     cryptoGateEnabled: boolean;
+    cryptoPayrEnabled: boolean;
     manualPaymentEnabled: boolean;
     manualPaymentTitle: string;
     manualPaymentInstructions: string;
@@ -155,6 +158,7 @@ function createSeedBillingDb(): BillingDatabase {
     promoRedemptions: {},
     config: {
       cryptoGateEnabled: true,
+      cryptoPayrEnabled: false,
       manualPaymentEnabled: true,
       manualPaymentTitle: 'Paiement manuel (Mobile Money / Virement)',
       manualPaymentInstructions:
@@ -196,8 +200,9 @@ function loadBillingDb(): BillingDatabase {
       }
       return p;
     });
+    const seed = createSeedBillingDb();
     const loaded: BillingDatabase = {
-      ...createSeedBillingDb(),
+      ...seed,
       ...parsed,
       plans,
       subscriptions: parsed.subscriptions ?? {},
@@ -208,6 +213,10 @@ function loadBillingDb(): BillingDatabase {
       bannedUsers: parsed.bannedUsers ?? {},
       promoCodes: Array.isArray(parsed.promoCodes) ? parsed.promoCodes : [],
       promoRedemptions: parsed.promoRedemptions ?? {},
+      config: {
+        ...seed.config,
+        ...parsed.config,
+      },
     };
     if (migrated) saveBillingDb(loaded);
     return loaded;
@@ -920,6 +929,14 @@ function resolveCryptoGateWebhookSecret(): string {
   return (billingDb.cryptoGateWebhookSecret || process.env.CRYPTO_GATE_WEBHOOK_SECRET || '').trim();
 }
 
+function resolveCryptoPayrApiKey(): string {
+  return (billingDb.cryptoPayrApiKey || process.env.CRYPTOPAYR_API_KEY || '').trim();
+}
+
+function resolveCryptoPayrWebhookSecret(): string {
+  return (billingDb.cryptoPayrWebhookSecret || process.env.CRYPTOPAYR_WEBHOOK_SECRET || '').trim();
+}
+
 function maskSecretValue(val: string): string {
   if (!val) return '';
   if (val.length <= 8) return '••••••••';
@@ -929,11 +946,17 @@ function maskSecretValue(val: string): string {
 export function getAdminPaymentSecretsStatus(): AdminPaymentSecretsStatus {
   const apiKey = resolveCryptoGateApiKey();
   const webhook = resolveCryptoGateWebhookSecret();
+  const cryptoPayrKey = resolveCryptoPayrApiKey();
+  const cryptoPayrWebhook = resolveCryptoPayrWebhookSecret();
   return {
     apiKeyConfigured: Boolean(apiKey),
     apiKeyMask: maskSecretValue(apiKey),
     webhookConfigured: Boolean(webhook),
     webhookMask: maskSecretValue(webhook),
+    cryptoPayrApiKeyConfigured: Boolean(cryptoPayrKey),
+    cryptoPayrApiKeyMask: maskSecretValue(cryptoPayrKey),
+    cryptoPayrWebhookConfigured: Boolean(cryptoPayrWebhook),
+    cryptoPayrWebhookMask: maskSecretValue(cryptoPayrWebhook),
   };
 }
 
@@ -942,6 +965,10 @@ export function updateAdminPaymentSecrets(patch: {
   webhookSecret?: string;
   clearApiKey?: boolean;
   clearWebhookSecret?: boolean;
+  cryptoPayrApiKey?: string;
+  cryptoPayrWebhookSecret?: string;
+  clearCryptoPayrApiKey?: boolean;
+  clearCryptoPayrWebhookSecret?: boolean;
 }): AdminPaymentSecretsStatus {
   if (patch.clearApiKey) {
     delete billingDb.cryptoGateApiKey;
@@ -953,6 +980,16 @@ export function updateAdminPaymentSecrets(patch: {
   } else if (typeof patch.webhookSecret === 'string' && patch.webhookSecret.trim()) {
     billingDb.cryptoGateWebhookSecret = patch.webhookSecret.trim().slice(0, 256);
   }
+  if (patch.clearCryptoPayrApiKey) {
+    delete billingDb.cryptoPayrApiKey;
+  } else if (typeof patch.cryptoPayrApiKey === 'string' && patch.cryptoPayrApiKey.trim()) {
+    billingDb.cryptoPayrApiKey = patch.cryptoPayrApiKey.trim().slice(0, 256);
+  }
+  if (patch.clearCryptoPayrWebhookSecret) {
+    delete billingDb.cryptoPayrWebhookSecret;
+  } else if (typeof patch.cryptoPayrWebhookSecret === 'string' && patch.cryptoPayrWebhookSecret.trim()) {
+    billingDb.cryptoPayrWebhookSecret = patch.cryptoPayrWebhookSecret.trim().slice(0, 256);
+  }
   saveBillingDb(billingDb);
   return getAdminPaymentSecretsStatus();
 }
@@ -961,6 +998,8 @@ export function getBillingConfig(): BillingConfig {
   return {
     cryptoGateConfigured: Boolean(resolveCryptoGateApiKey()),
     cryptoGateEnabled: billingDb.config.cryptoGateEnabled,
+    cryptoPayrConfigured: Boolean(resolveCryptoPayrApiKey()),
+    cryptoPayrEnabled: Boolean(billingDb.config.cryptoPayrEnabled),
     manualPaymentEnabled: billingDb.config.manualPaymentEnabled,
     manualPaymentTitle: billingDb.config.manualPaymentTitle,
     manualPaymentInstructions: billingDb.config.manualPaymentInstructions,
@@ -972,6 +1011,9 @@ export function getBillingConfig(): BillingConfig {
 export function updateBillingConfig(patch: Partial<BillingConfig>): BillingConfig {
   if (typeof patch.cryptoGateEnabled === 'boolean') {
     billingDb.config.cryptoGateEnabled = patch.cryptoGateEnabled;
+  }
+  if (typeof patch.cryptoPayrEnabled === 'boolean') {
+    billingDb.config.cryptoPayrEnabled = patch.cryptoPayrEnabled;
   }
   if (typeof patch.manualPaymentEnabled === 'boolean') {
     billingDb.config.manualPaymentEnabled = patch.manualPaymentEnabled;
@@ -1245,6 +1287,227 @@ export async function syncPendingCryptoGateOrdersForUser(userId: string): Promis
   }
 }
 
+function isSafeExternalCheckoutUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export async function createCryptoPayrOrder(params: {
+  userId: string;
+  username: string;
+  userEmail: string;
+  planId: string;
+  originUrl: string;
+}): Promise<{ order?: PaymentOrder; error?: string }> {
+  const apiKey = resolveCryptoPayrApiKey();
+  if (!billingDb.config.cryptoPayrEnabled) {
+    return { error: 'Le paiement via CryptoPayr est actuellement désactivé.' };
+  }
+  if (!apiKey) {
+    return {
+      error:
+        'La clé API CryptoPayr n’est pas encore configurée dans l’administration.',
+    };
+  }
+
+  if (hasLifetimePro(params.userId)) {
+    return { error: 'Vous bénéficiez déjà d’un accès Pro illimité à vie.' };
+  }
+
+  const plan = getPlanById(params.planId);
+  if (!plan || !plan.active || plan.tier !== 'pro' || plan.price <= 0) {
+    return { error: 'Offre Pro invalide ou inactive.' };
+  }
+
+  const orderId = `cpr_${crypto.randomBytes(6).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+  const rawEmail = String(params.userEmail || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+    return {
+      error:
+        'Votre compte ne possède pas encore une adresse email valide pour le paiement. Modifiez votre email dans Mon compte.',
+    };
+  }
+
+  const amount = Math.round(Number(plan.price) * 100) / 100;
+  const currency = (plan.currency || billingDb.config.defaultCurrency || 'EUR').trim().toUpperCase();
+  const cleanOrigin = (params.originUrl || knownAppUrl || '').trim().replace(/\/+$/, '');
+  const hasOrigin = /^https?:\/\/[^/\s]+/i.test(cleanOrigin);
+
+  const payload: Record<string, unknown> = {
+    amount,
+    currency,
+    order_id: orderId,
+    customer_email: rawEmail,
+    description: `${plan.name} — StreamWall`.slice(0, 200),
+    metadata: {
+      order_id: orderId,
+      plan_id: plan.id,
+      user_id: params.userId,
+    },
+  };
+
+  if (hasOrigin) {
+    payload.webhook_url = `${cleanOrigin}/api/webhooks/cryptopayr`;
+    payload.return_url = `${cleanOrigin}/abonnement?status=success&provider=cryptopayr&order=${encodeURIComponent(orderId)}`;
+    payload.cancel_url = `${cleanOrigin}/abonnement?status=cancel&provider=cryptopayr&order=${encodeURIComponent(orderId)}`;
+  }
+
+  try {
+    const res = await fetch('https://cryptopayr.com/api/v1/payment/create', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'Idempotency-Key': orderId,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    const json = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      payment_id?: string;
+      paymentId?: string;
+      checkout_url?: string;
+      checkoutUrl?: string;
+      payment_url?: string;
+      url?: string;
+      data?: {
+        id?: string;
+        payment_id?: string;
+        checkout_url?: string;
+        payment_url?: string;
+        url?: string;
+      };
+      error?: string;
+      message?: string;
+    };
+
+    const checkoutUrl = String(
+      json.checkout_url ||
+        json.checkoutUrl ||
+        json.payment_url ||
+        json.url ||
+        json.data?.checkout_url ||
+        json.data?.payment_url ||
+        json.data?.url ||
+        ''
+    ).trim();
+
+    if (!res.ok || !checkoutUrl || !isSafeExternalCheckoutUrl(checkoutUrl)) {
+      const baseMsg =
+        json.error ||
+        json.message ||
+        (!res.ok
+          ? `Erreur CryptoPayr (HTTP ${res.status})`
+          : 'Lien de paiement CryptoPayr invalide.');
+      return { error: baseMsg };
+    }
+
+    const externalPaymentId =
+      String(
+        json.id ||
+          json.payment_id ||
+          json.paymentId ||
+          json.data?.id ||
+          json.data?.payment_id ||
+          ''
+      ).trim() || null;
+
+    const order: PaymentOrder = {
+      id: orderId,
+      userId: params.userId,
+      username: params.username,
+      userEmail: params.userEmail,
+      planId: plan.id,
+      planName: plan.name,
+      amount: plan.price,
+      currency: plan.currency,
+      durationDays: plan.durationDays,
+      method: 'cryptopayr',
+      status: 'pending',
+      externalPaymentId,
+      checkoutUrl,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    billingDb.orders.unshift(order);
+    saveBillingDb(billingDb);
+    return { order };
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error
+          ? `Connexion à CryptoPayr impossible : ${err.message}`
+          : 'Connexion à CryptoPayr impossible.',
+    };
+  }
+}
+
+export async function syncPendingCryptoPayrOrdersForUser(userId: string): Promise<void> {
+  const apiKey = resolveCryptoPayrApiKey();
+  if (!apiKey || !userId) return;
+
+  const cutoffMs = Date.now() - 48 * 3600_000;
+  const pendingOrders = billingDb.orders.filter(
+    (o) =>
+      o.userId === userId &&
+      o.method === 'cryptopayr' &&
+      o.status === 'pending' &&
+      Boolean(o.externalPaymentId) &&
+      new Date(o.createdAt).getTime() >= cutoffMs
+  );
+  if (pendingOrders.length === 0) return;
+
+  for (const order of pendingOrders) {
+    const extId = String(order.externalPaymentId || '').trim();
+    if (!extId) continue;
+
+    try {
+      const res = await fetch(`https://cryptopayr.com/api/v1/payment/${encodeURIComponent(extId)}`, {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4_500),
+      });
+      if (!res.ok) continue;
+      const data = (await res.json().catch(() => ({}))) as {
+        status?: string;
+        payment_status?: string;
+        payment?: { status?: string; payment_status?: string };
+        data?: { status?: string; payment_status?: string };
+      };
+      const st = String(
+        data.status ||
+          data.payment_status ||
+          data.payment?.status ||
+          data.payment?.payment_status ||
+          data.data?.status ||
+          data.data?.payment_status ||
+          ''
+      ).toLowerCase();
+      if (['paid', 'completed', 'confirmed', 'succeeded', 'finished'].includes(st)) {
+        if (order.status !== 'paid') {
+          reviewOrder(order.id, 'approve');
+        }
+      } else if (['expired', 'failed', 'cancelled', 'canceled'].includes(st)) {
+        order.status = 'expired';
+        order.updatedAt = new Date().toISOString();
+        saveBillingDb(billingDb);
+      }
+    } catch {
+      // Non-fatal network check
+    }
+  }
+}
+
 export function createManualOrder(params: {
   userId: string;
   username: string;
@@ -1313,11 +1576,18 @@ export function reviewOrder(
   order.updatedAt = nowIso;
   order.reviewedAt = nowIso;
 
+  const source: UserSubscription['source'] =
+    order.method === 'crypto_gate'
+      ? 'crypto_gate'
+      : order.method === 'cryptopayr'
+        ? 'cryptopayr'
+        : 'manual_payment';
+
   const sub = assignUserPlan({
     userId: order.userId,
     planId: order.planId,
     durationDays: order.durationDays,
-    source: order.method === 'crypto_gate' ? 'crypto_gate' : 'manual_payment',
+    source,
     stackDuration: true,
     userEmail: order.userEmail,
     username: order.username,
@@ -1332,11 +1602,12 @@ export function verifyAndProcessCryptoGateWebhook(params: {
 }): { ok: boolean; status: number; message: string } {
   const secret = resolveCryptoGateWebhookSecret();
   if (secret) {
-    const provided = (params.signatureHeader || '').replace(/^sha256=/i, '').trim();
+    const provided = (params.signatureHeader || '').replace(/^sha256=/i, '').trim().toLowerCase();
     const expected = crypto
       .createHmac('sha256', secret)
       .update(params.rawBody, 'utf8')
-      .digest('hex');
+      .digest('hex')
+      .toLowerCase();
     const a = Buffer.from(provided, 'utf8');
     const b = Buffer.from(expected, 'utf8');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
@@ -1390,6 +1661,135 @@ export function verifyAndProcessCryptoGateWebhook(params: {
     order.status = 'expired';
     order.updatedAt = new Date().toISOString();
     saveBillingDb(billingDb);
+  }
+
+  return { ok: true, status: 200, message: 'Webhook processed' };
+}
+
+export function verifyAndProcessCryptoPayrWebhook(params: {
+  rawBody: string;
+  signatureHeader: string | undefined;
+}): { ok: boolean; status: number; message: string } {
+  const secret = resolveCryptoPayrWebhookSecret() || resolveCryptoPayrApiKey();
+  if (!secret) {
+    return { ok: false, status: 503, message: 'CryptoPayr webhook secret not configured' };
+  }
+
+  const provided = (params.signatureHeader || '').replace(/^sha256=/i, '').trim().toLowerCase();
+  if (!provided) {
+    return { ok: false, status: 401, message: 'Missing webhook signature' };
+  }
+
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(params.rawBody, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, status: 401, message: 'Invalid webhook signature' };
+  }
+
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(params.rawBody) as Record<string, unknown>;
+  } catch {
+    return { ok: false, status: 400, message: 'Invalid JSON payload' };
+  }
+
+  const dataObj = payload.data as Record<string, unknown> | undefined;
+  const paymentObj = (payload.payment as Record<string, unknown> | undefined) || dataObj;
+  const metaObj =
+    (payload.metadata as Record<string, unknown> | undefined) ||
+    (paymentObj?.metadata as Record<string, unknown> | undefined);
+
+  const orderId = String(
+    payload.order_id ||
+      payload.orderId ||
+      paymentObj?.order_id ||
+      paymentObj?.orderId ||
+      metaObj?.order_id ||
+      metaObj?.orderId ||
+      ''
+  ).trim();
+
+  const externalPaymentId = String(
+    payload.payment_id ||
+      payload.paymentId ||
+      payload.id ||
+      paymentObj?.payment_id ||
+      paymentObj?.id ||
+      ''
+  ).trim();
+
+  const order =
+    (orderId ? billingDb.orders.find((o) => o.id === orderId) : undefined) ||
+    (externalPaymentId
+      ? billingDb.orders.find(
+          (o) => o.method === 'cryptopayr' && o.externalPaymentId === externalPaymentId
+        )
+      : undefined);
+
+  if (!orderId && !externalPaymentId) {
+    return { ok: false, status: 400, message: 'Missing order_id' };
+  }
+  if (!order) {
+    return { ok: false, status: 404, message: 'Order not found' };
+  }
+
+  const paymentStatus = String(
+    payload.payment_status ||
+      payload.status ||
+      paymentObj?.payment_status ||
+      paymentObj?.status ||
+      payload.event ||
+      ''
+  ).toLowerCase();
+
+  if (
+    [
+      'paid',
+      'completed',
+      'confirmed',
+      'succeeded',
+      'finished',
+      'payment.paid',
+      'payment.completed',
+      'payment.confirmed',
+    ].includes(paymentStatus)
+  ) {
+    const rawAmount = payload.amount ?? paymentObj?.amount;
+    const rawCurrency = String(payload.currency || paymentObj?.currency || '')
+      .trim()
+      .toUpperCase();
+    if (
+      rawAmount !== undefined &&
+      rawAmount !== null &&
+      Number.isFinite(Number(rawAmount)) &&
+      (!rawCurrency || rawCurrency === order.currency.toUpperCase())
+    ) {
+      if (Number(rawAmount) + 0.01 < order.amount) {
+        return { ok: false, status: 400, message: 'Underpaid webhook amount' };
+      }
+    }
+
+    if (order.status !== 'paid') {
+      reviewOrder(order.id, 'approve');
+    }
+    return { ok: true, status: 200, message: 'Order activated' };
+  }
+
+  if (
+    ['expired', 'failed', 'cancelled', 'canceled', 'refunded', 'payment.expired', 'payment.failed'].includes(
+      paymentStatus
+    )
+  ) {
+    if (order.status === 'pending') {
+      order.status = 'expired';
+      order.updatedAt = new Date().toISOString();
+      saveBillingDb(billingDb);
+    }
   }
 
   return { ok: true, status: 200, message: 'Webhook processed' };

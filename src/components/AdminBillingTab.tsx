@@ -152,6 +152,9 @@ export function AdminBillingTab({
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [webhookSecretInput, setWebhookSecretInput] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
+  const [cryptoPayrKeyInput, setCryptoPayrKeyInput] = useState('');
+  const [cryptoPayrWebhookInput, setCryptoPayrWebhookInput] = useState('');
+  const [showCryptoPayrKey, setShowCryptoPayrKey] = useState(false);
 
   const plans = billingQuery.data?.plans ?? [];
   const promoCodes = billingQuery.data?.promoCodes ?? [];
@@ -266,10 +269,16 @@ export function AdminBillingTab({
       webhookSecret?: string;
       clearApiKey?: boolean;
       clearWebhookSecret?: boolean;
+      cryptoPayrApiKey?: string;
+      cryptoPayrWebhookSecret?: string;
+      clearCryptoPayrApiKey?: boolean;
+      clearCryptoPayrWebhookSecret?: boolean;
     }) => api.adminSavePaymentSecrets(payload),
     onSuccess: () => {
       setApiKeyInput('');
       setWebhookSecretInput('');
+      setCryptoPayrKeyInput('');
+      setCryptoPayrWebhookInput('');
       void queryClient.invalidateQueries({ queryKey: ['admin-billing'] });
       void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-plans'] });
@@ -359,6 +368,11 @@ export function AdminBillingTab({
     typeof window !== 'undefined'
       ? `${window.location.origin}/api/webhooks/crypto-gate`
       : '/api/webhooks/crypto-gate';
+
+  const cryptoPayrWebhookUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/webhooks/cryptopayr`
+      : '/api/webhooks/cryptopayr';
 
   const filmPreview = draft
     ? fillTemplate(draft.filmPlayer, { id: '24044', tmdb: '1541560', s: 1, e: 1 })
@@ -1066,20 +1080,34 @@ export function AdminBillingTab({
                 Visibilité & Passerelles de paiement
               </h2>
               <p className="text-xs text-muted-foreground">
-                Contrôlez l’affichage du menu « Devenir Pro », le paiement Par Carte ou Crypto et le paiement manuel.
+                Contrôlez l’affichage du menu « Devenir Pro », CryptoGate, CryptoPayr et le paiement manuel.
               </p>
             </div>
-            <div
-              className={`inline-flex items-center gap-1.5 text-xs font-medium ${
-                mergedConfig.cryptoGateConfigured ? 'text-emerald-400' : 'text-amber-400'
-              }`}
-            >
-              <ShieldCheck className="size-4" />
-              <span>
-                {mergedConfig.cryptoGateConfigured
-                  ? `Clé API Par Carte ou Crypto active${secretsStatus?.apiKeyMask ? ` (${secretsStatus.apiKeyMask})` : ''}`
-                  : 'Clé API Par Carte ou Crypto non configurée'}
-              </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <div
+                className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                  mergedConfig.cryptoGateConfigured ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              >
+                <ShieldCheck className="size-4" />
+                <span>
+                  {mergedConfig.cryptoGateConfigured
+                    ? `CryptoGate actif${secretsStatus?.apiKeyMask ? ` (${secretsStatus.apiKeyMask})` : ''}`
+                    : 'CryptoGate non configuré'}
+                </span>
+              </div>
+              <div
+                className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                  mergedConfig.cryptoPayrConfigured ? 'text-emerald-400' : 'text-muted-foreground'
+                }`}
+              >
+                <ShieldCheck className="size-4" />
+                <span>
+                  {mergedConfig.cryptoPayrConfigured
+                    ? `CryptoPayr actif${secretsStatus?.cryptoPayrApiKeyMask ? ` (${secretsStatus.cryptoPayrApiKeyMask})` : ''}`
+                    : 'CryptoPayr non configuré'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -1126,7 +1154,7 @@ export function AdminBillingTab({
             </div>
           </div>
 
-          <div className="grid gap-6 md:grid-cols-2">
+          <div className="grid gap-6 lg:grid-cols-3">
             {/* Par Carte ou Crypto block */}
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-3">
@@ -1268,6 +1296,178 @@ export function AdminBillingTab({
                     onClick={() => {
                       void navigator.clipboard?.writeText(webhookUrl);
                       toast.success('URL Webhook copiée');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:bg-accent shrink-0"
+                  >
+                    <Copy className="size-3.5" />
+                    <span>Copier</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* CryptoPayr block */}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 font-semibold text-foreground">
+                  <ShieldCheck className="size-4 text-primary" />
+                  <span>CryptoPayr (Crypto)</span>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergedConfig.cryptoPayrEnabled}
+                    onChange={(e) =>
+                      setConfigEdit((prev) => ({
+                        ...prev,
+                        cryptoPayrEnabled: e.target.checked,
+                      }))
+                    }
+                    className="size-4 accent-primary"
+                  />
+                  <span>Activé</span>
+                </label>
+              </div>
+
+              <div className="space-y-3 rounded-lg border border-border bg-background p-4">
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-foreground">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="size-3.5 text-primary" />
+                    <span>Identifiants CryptoPayr</span>
+                  </div>
+                  <a
+                    href="https://cryptopayr.com/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] font-medium text-primary hover:underline"
+                  >
+                    cryptopayr.com ↗
+                  </a>
+                </div>
+
+                <label className="block text-xs">
+                  <span className="mb-1 flex items-center justify-between gap-2 font-medium text-foreground">
+                    <span>Clé API CryptoPayr</span>
+                    {secretsStatus?.cryptoPayrApiKeyMask ? (
+                      <span className="font-mono text-[11px] text-emerald-400">
+                        Actuelle : {secretsStatus.cryptoPayrApiKeyMask}
+                      </span>
+                    ) : (
+                      (missingFields?.cryptoPayrApiKey || mergedConfig.cryptoPayrEnabled) && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                          À remplir
+                        </span>
+                      )
+                    )}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type={showCryptoPayrKey ? 'text' : 'password'}
+                      value={cryptoPayrKeyInput}
+                      onChange={(e) => setCryptoPayrKeyInput(e.target.value)}
+                      placeholder={
+                        secretsStatus?.cryptoPayrApiKeyConfigured
+                          ? 'Coller une nouvelle clé pour remplacer…'
+                          : 'Coller votre clé API CryptoPayr…'
+                      }
+                      className={`w-full rounded-lg border px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none ${
+                        !secretsStatus?.cryptoPayrApiKeyConfigured &&
+                        (missingFields?.cryptoPayrApiKey || mergedConfig.cryptoPayrEnabled)
+                          ? 'border-amber-500/70 bg-amber-500/5'
+                          : 'border-input bg-card'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCryptoPayrKey((v) => !v)}
+                      aria-label={
+                        showCryptoPayrKey ? 'Masquer la clé CryptoPayr' : 'Afficher la clé CryptoPayr'
+                      }
+                      className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:text-foreground"
+                    >
+                      {showCryptoPayrKey ? (
+                        <EyeOff className="size-3.5" />
+                      ) : (
+                        <Eye className="size-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="block text-xs">
+                  <span className="mb-1 flex items-center justify-between gap-2 font-medium text-foreground">
+                    <span>Secret Webhook (facultatif)</span>
+                    {secretsStatus?.cryptoPayrWebhookMask && (
+                      <span className="font-mono text-[11px] text-emerald-400">
+                        Actuel : {secretsStatus.cryptoPayrWebhookMask}
+                      </span>
+                    )}
+                  </span>
+                  <input
+                    type={showCryptoPayrKey ? 'text' : 'password'}
+                    value={cryptoPayrWebhookInput}
+                    onChange={(e) => setCryptoPayrWebhookInput(e.target.value)}
+                    placeholder={
+                      secretsStatus?.cryptoPayrWebhookConfigured
+                        ? 'Coller un nouveau secret pour remplacer…'
+                        : 'Par défaut, signature vérifiée avec votre clé API'
+                    }
+                    className="w-full rounded-lg border border-input bg-card px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={
+                      saveSecretsMutation.isPending ||
+                      (!cryptoPayrKeyInput.trim() && !cryptoPayrWebhookInput.trim())
+                    }
+                    onClick={() =>
+                      saveSecretsMutation.mutate({
+                        ...(cryptoPayrKeyInput.trim()
+                          ? { cryptoPayrApiKey: cryptoPayrKeyInput.trim() }
+                          : {}),
+                        ...(cryptoPayrWebhookInput.trim()
+                          ? { cryptoPayrWebhookSecret: cryptoPayrWebhookInput.trim() }
+                          : {}),
+                      })
+                    }
+                    className="rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {saveSecretsMutation.isPending ? 'Enregistrement…' : 'Enregistrer CryptoPayr'}
+                  </button>
+                  {secretsStatus?.cryptoPayrApiKeyConfigured && (
+                    <button
+                      type="button"
+                      disabled={saveSecretsMutation.isPending}
+                      onClick={() =>
+                        saveSecretsMutation.mutate({
+                          clearCryptoPayrApiKey: true,
+                          clearCryptoPayrWebhookSecret: true,
+                        })
+                      }
+                      className="rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-muted-foreground hover:text-destructive whitespace-nowrap"
+                    >
+                      Effacer la clé
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-foreground">
+                  URL Webhook CryptoPayr (X-CryptoPayr-Signature)
+                </span>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 truncate rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs text-foreground">
+                    {cryptoPayrWebhookUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(cryptoPayrWebhookUrl);
+                      toast.success('URL Webhook CryptoPayr copiée');
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:bg-accent shrink-0"
                   >
@@ -1422,7 +1622,11 @@ export function AdminBillingTab({
                       </span>
                     </td>
                     <td className="py-3 px-4 text-xs text-muted-foreground">
-                      {ord.method === 'crypto_gate' ? 'Par Carte ou Crypto' : ord.manualChannel || 'Manuel'}
+                      {ord.method === 'crypto_gate'
+                        ? 'Par Carte ou Crypto'
+                        : ord.method === 'cryptopayr'
+                          ? 'CryptoPayr (Crypto)'
+                          : ord.manualChannel || 'Manuel'}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-foreground">
                       <span>{ord.manualReference || ord.id}</span>
