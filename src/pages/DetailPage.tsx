@@ -15,6 +15,7 @@ import {
   Maximize2,
   Minimize2,
   Play,
+  RotateCw,
   Search,
   SkipForward,
   Star,
@@ -37,6 +38,7 @@ import { api, useAuth, useSetWatchingItem } from '../lib/client';
 import { useDocumentTitle, useSiteConfig } from '../lib/siteConfig';
 import { FavoriteButton, PosterCard } from '../components/PosterCard';
 import { CommentsSection } from '../components/CommentsSection';
+import { EmbedPlayerFrame } from '../components/EmbedPlayerFrame';
 import {
   isFullscreenActive,
   toggleElementFullscreen,
@@ -193,6 +195,7 @@ export function DetailPage() {
     episode: 1,
   });
   const [playerUrl, setPlayerUrl] = useState<string | null>(null);
+  const [playerReloadNonce, setPlayerReloadNonce] = useState(0);
   const [modal, setModal] = useState<'watch' | 'trailer' | null>(null);
   const [preparingPlayer, setPreparingPlayer] = useState(false);
   const watchModalRef = useRef<HTMLDivElement>(null);
@@ -1274,6 +1277,15 @@ export function DetailPage() {
               )}
               <button
                 type="button"
+                onClick={() => setPlayerReloadNonce((n) => n + 1)}
+                title="Recharger le lecteur"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              >
+                <RotateCw className="size-3.5" />
+                <span className="hidden sm:inline">Recharger</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => void toggleElementFullscreen(watchModalRef.current)}
                 title={watchFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
@@ -1314,13 +1326,11 @@ export function DetailPage() {
           </div>
 
           <div className="relative flex-1 bg-black">
-            <iframe
-              key={playerUrl}
+            <EmbedPlayerFrame
               src={playerUrl}
               title={`Regarder — ${item.titre}`}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-              allowFullScreen
-              className="h-full w-full border-0"
+              reloadKey={playerReloadNonce}
+              onReload={() => setPlayerReloadNonce((n) => n + 1)}
             />
           </div>
         </div>

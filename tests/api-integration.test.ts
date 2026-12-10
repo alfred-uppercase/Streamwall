@@ -4491,5 +4491,31 @@ test('CryptoPayr admin secrets, authenticated checkout, and raw-body HMAC webhoo
   }
 });
 
+test('Embed watch proxy returns "Player ne répond pas" with a Recharger button when upstream fails', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (target.includes('/film/987654')) {
+      return new Response('Upstream error', { status: 502 });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const res = await realFetch(`${baseUrl}/api/public/watch/film/987654`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('cache-control') || '', /no-store/);
+    const html = await res.text();
+    assert.match(html, /Player ne répond pas/);
+    assert.ok(!html.includes('Embed ne répond pas'));
+    assert.match(html, />Recharger<\/button>/);
+    assert.match(html, /window\.location\.reload\(\)/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+
 
 

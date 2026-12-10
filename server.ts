@@ -5181,6 +5181,30 @@ export async function createApiApp(): Promise<express.Express> {
     }
   });
 
+  const renderEmbedFallbackHtml = (): string => `<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { margin: 0; height: 100vh; display: grid; place-items: center; background: #0b0e17; color: #f3f4f6; font-family: system-ui, sans-serif; text-align: center; padding: 24px; }
+    .box { max-width: 440px; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 28px; background: #131826; }
+    h2 { margin: 0 0 8px; font-size: 18px; color: #f5b938; }
+    p { margin: 0 0 18px; font-size: 13px; line-height: 1.5; color: #9ca3af; }
+    .reload-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 10px; background: #f5b938; color: #0b0e17; font-size: 13px; font-weight: 700; padding: 10px 18px; cursor: pointer; transition: opacity 0.15s ease; }
+    .reload-btn:hover { opacity: 0.9; }
+    .reload-btn:disabled { opacity: 0.6; cursor: wait; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>Player ne répond pas</h2>
+    <p>Le lecteur vidéo n’a pas répondu dans le délai imparti.</p>
+    <button type="button" class="reload-btn" onclick="this.disabled=true;this.textContent='Chargement…';window.location.reload();">Recharger</button>
+  </div>
+</body>
+</html>`;
+
   app.get(['/api/public/watch/pinoy/:id', '/api/public/watch/pinoy/:id/:slug'], async (req, res) => {
     if (!isPinoyModuleActive()) {
       res.status(404).send('Lecteur Pinoy désactivé ou supprimé');
@@ -5232,24 +5256,8 @@ export async function createApiApp(): Promise<express.Express> {
       res
         .status(200)
         .setHeader('content-type', 'text/html; charset=utf-8')
-        .send(`<!doctype html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8" />
-  <style>
-    body { margin: 0; height: 100vh; display: grid; place-items: center; background: #0b0e17; color: #f3f4f6; font-family: system-ui, sans-serif; text-align: center; padding: 24px; }
-    .box { max-width: 460px; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 28px; background: #131826; }
-    h2 { margin: 0 0 10px; font-size: 18px; color: #f5b938; }
-    p { margin: 0; font-size: 14px; line-height: 1.6; color: #9ca3af; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <h2>Lecteur Pinoy temporairement indisponible</h2>
-    <p>Le serveur vidéo distant n’a pas répondu dans le délai imparti. Réessayez dans quelques instants.</p>
-  </div>
-</body>
-</html>`);
+        .setHeader('cache-control', 'private, no-store')
+        .send(renderEmbedFallbackHtml());
     }
   });
 
@@ -5301,24 +5309,8 @@ export async function createApiApp(): Promise<express.Express> {
         res
           .status(200)
           .setHeader('content-type', 'text/html; charset=utf-8')
-          .send(`<!doctype html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8" />
-  <style>
-    body { margin: 0; height: 100vh; display: grid; place-items: center; background: #0b0e17; color: #f3f4f6; font-family: system-ui, sans-serif; text-align: center; padding: 24px; }
-    .box { max-width: 460px; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 28px; background: #131826; }
-    h2 { margin: 0 0 10px; font-size: 18px; color: #f5b938; }
-    p { margin: 0; font-size: 14px; line-height: 1.6; color: #9ca3af; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <h2>Lecteur temporairement indisponible</h2>
-    <p>Le serveur vidéo distant n’a pas répondu dans le délai imparti. Réessayez dans quelques instants.</p>
-  </div>
-</body>
-</html>`);
+          .setHeader('cache-control', 'private, no-store')
+          .send(renderEmbedFallbackHtml());
       }
     }
   );
@@ -5395,22 +5387,8 @@ export async function createApiApp(): Promise<express.Express> {
       res
         .status(200)
         .setHeader('content-type', 'text/html; charset=utf-8')
-        .send(`<!doctype html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8" />
-  <style>
-    body { margin: 0; height: 100vh; display: grid; place-items: center; background: #0b0e17; color: #f3f4f6; font-family: system-ui, sans-serif; text-align: center; padding: 24px; }
-    .box { max-width: 460px; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 28px; background: #131826; }
-    h2 { margin: 0; font-size: 18px; color: #f5b938; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <h2>Embed ne répond pas</h2>
-  </div>
-</body>
-</html>`);
+        .setHeader('cache-control', 'private, no-store')
+        .send(renderEmbedFallbackHtml());
     }
   });
 
