@@ -1074,14 +1074,14 @@ test('Top 6 week, 6 recent watches, Pinoy/custom favorites, Admin activeStats, E
   const adminAuth = (await adminLogin.json()) as { token: string; user: { id: string } };
   const memberAuth = (await memberLogin.json()) as { token: string; user: { id: string } };
 
-  // 1. /api/home guarantees top 6 week items + /api/site/navigation removes /communaute & allows custom external footer links (e.g. Telegram)
+  // 1. /api/home guarantees top 10 week items + /api/site/navigation removes /communaute & allows custom external footer links (e.g. Telegram)
   const [homeRes, navRes] = await Promise.all([
     fetch(`${baseUrl}/api/home`),
     fetch(`${baseUrl}/api/site/navigation`),
   ]);
   assert.equal(homeRes.status, 200);
-  const homeJson = (await homeRes.json()) as { week: Array<{ id: number }> };
-  assert.equal(homeJson.week.length, 6);
+  const homeJson = (await homeRes.json()) as { week: Array<{ item: { id: string }; plays: number }> };
+  assert.equal(homeJson.week.length, 10);
 
   const navJson = (await navRes.json()) as { items: Array<{ path: string; id: string }> };
   assert.equal(
@@ -4516,6 +4516,67 @@ test('Embed watch proxy returns "Player ne répond pas" with a Recharger button 
   }
 });
 
+test('Top de la semaine (/api/home week) ranks by total plays across guests and members', async () => {
+  const uniqueFilmId = String(910000 + (Date.now() % 80000));
+  const uniqueTitle = `Film Invite Populaire ${uniqueFilmId}`;
+  const browserHeaders = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
+  };
 
+  // Launch 3 times as an anonymous guest via /api/player/open
+  for (let i = 0; i < 3; i++) {
+    const openRes = await fetch(`${baseUrl}/api/player/open`, {
+      method: 'POST',
+      headers: browserHeaders,
+      body: JSON.stringify({
+        item: {
+          id: uniqueFilmId,
+          titre: uniqueTitle,
+          poster: 'https://image.tmdb.org/t/p/w500/example.jpg',
+          qualite: 'HD',
+          langue: 'VF',
+          item_type: 'film',
+          saison: null,
+        },
+        tmdb: '12345',
+        season: 1,
+        episode: 1,
+      }),
+    });
+    assert.equal(openRes.status, 200);
+  }
 
+  // Launch 2 more times via /api/analytics/play (guest)
+  for (let i = 0; i < 2; i++) {
+    const playRes = await fetch(`${baseUrl}/api/analytics/play`, {
+      method: 'POST',
+      headers: browserHeaders,
+      body: JSON.stringify({
+        itemType: 'film',
+        itemId: uniqueFilmId,
+        title: uniqueTitle,
+        poster: 'https://image.tmdb.org/t/p/w500/example.jpg',
+      }),
+    });
+    assert.equal(playRes.status, 200);
+  }
 
+  const homeRes = await fetch(`${baseUrl}/api/home`);
+  assert.equal(homeRes.status, 200);
+  const homeJson = (await homeRes.json()) as {
+    week: Array<{ item: { id: string; titre: string; item_type: string }; plays: number }>;
+  };
+  assert.equal(homeJson.week.length, 10);
+  const found = homeJson.week.find((entry) => entry.item.id === uniqueFilmId);
+  assert.ok(found, 'Expected guest-played film to appear in /api/home week ranking');
+  assert.ok(found.plays >= 5, `Expected at least 5 plays, got ${found.plays}`);
+
+  // Verify descending sort order by plays
+  for (let i = 1; i < homeJson.week.length; i++) {
+    assert.ok(
+      homeJson.week[i - 1].plays >= homeJson.week[i].plays,
+      'Expected week ranking to be sorted descending by total plays'
+    );
+  }
+});

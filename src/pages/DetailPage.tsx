@@ -415,8 +415,8 @@ export function DetailPage() {
         if (res.member) {
           setWatchingItem(normalizedItem);
           void queryClient.invalidateQueries({ queryKey: ['member'] });
-          void queryClient.invalidateQueries({ queryKey: ['home'] });
         }
+        void queryClient.invalidateQueries({ queryKey: ['home'] });
         setModal('watch');
         window.dispatchEvent(new CustomEvent('tapenaka:player-opened'));
       } catch (err) {

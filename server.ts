@@ -26,6 +26,7 @@ import type {
   CataloguePage,
   CastMember,
   CommentRecord,
+  ContentItemType,
   CustomApiDetailResponse,
   DetailItem,
   DetailResponse,
@@ -143,6 +144,7 @@ import {
   getActivePresenceStats,
   getOnlineMemberPresence,
   getTopContentStats,
+  getTopPlayedTitles,
   normalizeDisplayIp,
   parseUserAgent,
   recordAnalyticsCollect,
@@ -4009,12 +4011,11 @@ export async function createApiApp(): Promise<express.Express> {
 
     const getHomeBase = async () => {
       const origin = await getOrigin();
-      const homeBaseKey = `home:base:v5:${origin}`;
+      const homeBaseKey = `home:base:v6:${origin}`;
       const cachedBase = getCached<{
         upstreamStatus: 'live' | 'fallback';
         slider: Slide[];
         latest: Item[];
-        week: RankingEntry[];
       }>(homeBaseKey);
       if (cachedBase) return { ...cachedBase, origin };
 
@@ -4023,11 +4024,10 @@ export async function createApiApp(): Promise<express.Express> {
           upstreamStatus: 'live' | 'fallback';
           slider: Slide[];
           latest: Item[];
-          week: RankingEntry[];
         }>(homeBaseKey);
         if (recheck) return recheck;
 
-        const [sliderRes, catRes, week7] = await Promise.all([
+        const [sliderRes, catRes] = await Promise.all([
           fetchUpstreamSlider(),
           fetchUpstreamCatalogue({
             q: '',
@@ -4038,75 +4038,7 @@ export async function createApiApp(): Promise<express.Express> {
             sort: 'recent',
             page: 1,
           }),
-          isSupabaseEnabled() && isSupabaseHealthyNow()
-            ? sbGetRankings(null, 7).catch(() => computeLocalRankings(7))
-            : Promise.resolve(computeLocalRankings(7)),
         ]);
-
-        const topWeek: RankingEntry[] = [];
-        const pickedWeekKeys = new Set<string>();
-        const pushWeekEntry = (entry: RankingEntry | null) => {
-          if (!entry || !entry.item?.id || topWeek.length >= 6) return;
-          const k = `${entry.item.item_type}:${entry.item.id}`;
-          if (pickedWeekKeys.has(k)) return;
-          pickedWeekKeys.add(k);
-          topWeek.push(entry);
-        };
-
-        for (const r of week7.length > 0 ? week7 : computeLocalRankings(7)) {
-          pushWeekEntry(r);
-        }
-
-        if (topWeek.length < 6) {
-          const week30 =
-            isSupabaseEnabled() && isSupabaseHealthyNow()
-              ? await sbGetRankings(null, 30).catch(() => computeLocalRankings(30))
-              : computeLocalRankings(30);
-          for (const r of week30.length > 0 ? week30 : computeLocalRankings(30)) {
-            pushWeekEntry(r);
-            if (topWeek.length >= 6) break;
-          }
-        }
-
-        const catalogCandidates: Item[] = [...catRes.items, ...sliderRes.items, ...FALLBACK_ITEMS];
-        if (topWeek.length < 6) {
-          const pageViewsTop = getTopContentStats(7, 15);
-          for (const stat of pageViewsTop) {
-            if (stat.itemType === 'pinoy') continue;
-            const indexed = getIndexedCatalogEntry(stat.itemType, stat.itemId);
-            const matched = indexed
-              ? {
-                  id: indexed.id,
-                  titre: indexed.titre,
-                  poster: indexed.poster,
-                  qualite: indexed.qualite,
-                  langue: indexed.langue,
-                  item_type: indexed.item_type,
-                  saison: null,
-                  genre: indexed.genre,
-                  annee: indexed.annee,
-                  tmdbId: indexed.tmdbId,
-                }
-              : catalogCandidates.find(
-                  (c) => c.id === stat.itemId && c.item_type === stat.itemType
-                ) ?? null;
-            if (matched) {
-              pushWeekEntry({
-                item: matched,
-                viewers: stat.viewers,
-                plays: stat.views,
-              });
-            }
-            if (topWeek.length >= 6) break;
-          }
-        }
-
-        if (topWeek.length < 6) {
-          for (const candidate of catalogCandidates) {
-            pushWeekEntry({ item: candidate, viewers: 0, plays: 0 });
-            if (topWeek.length >= 6) break;
-          }
-        }
 
         const basePayload = {
           upstreamStatus: (
@@ -4116,7 +4048,6 @@ export async function createApiApp(): Promise<express.Express> {
           ) as 'live' | 'fallback',
           slider: sliderRes.items,
           latest: catRes.items.slice(0, 12),
-          week: topWeek.slice(0, 6),
         };
         return setCached(homeBaseKey, basePayload, 30_000, 180_000);
       });
@@ -4124,6 +4055,86 @@ export async function createApiApp(): Promise<express.Express> {
     };
 
     const base = await getHomeBase();
+
+    const catalogCandidates: Item[] = [...base.latest, ...base.slider, ...FALLBACK_ITEMS];
+    const topWeek: RankingEntry[] = [];
+    const pickedWeekKeys = new Set<string>();
+    const pushWeekEntry = (entry: RankingEntry | null) => {
+      if (!entry || !entry.item?.id || topWeek.length >= 10) return;
+      const k = `${entry.item.item_type}:${entry.item.id}`;
+      if (pickedWeekKeys.has(k)) return;
+      pickedWeekKeys.add(k);
+      topWeek.push(entry);
+    };
+
+    const playedWeek = getTopPlayedTitles(7, 15);
+    for (const stat of playedWeek) {
+      let resolvedType: ContentItemType =
+        stat.itemType === 'custom' ? 'custom:custom' : stat.itemType;
+      let resolvedId = stat.itemId;
+      if (stat.itemType === 'pinoy') {
+        const m = stat.path.match(/^\/pinoy\/([^/?#]+)$/);
+        if (m) resolvedId = decodeURIComponent(m[1]);
+      } else if (stat.itemType === 'custom') {
+        const m = stat.path.match(/^\/c\/([^/]+)\/([^/?#]+)$/);
+        if (m) {
+          resolvedType = `custom:${decodeURIComponent(m[1])}`;
+          resolvedId = decodeURIComponent(m[2]);
+        }
+      }
+
+      const indexed =
+        resolvedType === 'film' || resolvedType === 'serie' || resolvedType === 'anime'
+          ? getIndexedCatalogEntry(resolvedType, resolvedId)
+          : null;
+      const candidate =
+        catalogCandidates.find(
+          (c) => c.id === resolvedId && c.item_type === resolvedType
+        ) ?? null;
+
+      const resolvedItem: Item = indexed
+        ? {
+            id: indexed.id,
+            titre: indexed.titre || stat.title,
+            poster: indexed.poster || stat.poster,
+            qualite: indexed.qualite,
+            langue: indexed.langue,
+            item_type: indexed.item_type,
+            saison: null,
+            genre: indexed.genre,
+            annee: indexed.annee,
+            tmdbId: indexed.tmdbId,
+          }
+        : candidate
+          ? {
+              ...candidate,
+              titre: candidate.titre || stat.title,
+              poster: candidate.poster || stat.poster,
+            }
+          : {
+              id: resolvedId,
+              titre: stat.title,
+              poster: stat.poster,
+              qualite: null,
+              langue: null,
+              item_type: resolvedType,
+              saison: null,
+            };
+
+      pushWeekEntry({
+        item: resolvedItem,
+        viewers: stat.plays,
+        plays: stat.plays,
+      });
+      if (topWeek.length >= 10) break;
+    }
+
+    if (topWeek.length < 10) {
+      for (const candidate of catalogCandidates) {
+        pushWeekEntry({ item: candidate, viewers: 0, plays: 0 });
+        if (topWeek.length >= 10) break;
+      }
+    }
 
     const enabledSectionsRaw = listHomeSections(false);
     let anyApiSectionLive = false;
@@ -4290,7 +4301,7 @@ export async function createApiApp(): Promise<express.Express> {
       forYou,
       continueWatching,
       friendsActivity,
-      week: base.week,
+      week: topWeek.slice(0, 10),
       customSections,
     });
   });

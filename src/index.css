@@ -125,3 +125,29 @@
 ::-webkit-scrollbar-thumb:hover {
   background: var(--primary);
 }
+
+.top-rank-number {
+  font-family: var(--font-display);
+  font-weight: 800;
+  line-height: 0.78;
+  letter-spacing: -0.06em;
+  color: var(--background);
+  -webkit-text-stroke: 2px #e50914;
+  paint-order: stroke fill;
+  user-select: none;
+}
+
+@media (min-width: 640px) {
+  .top-rank-number {
+    -webkit-text-stroke: 2.75px #e50914;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+

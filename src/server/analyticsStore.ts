@@ -2231,3 +2231,83 @@ export function computePlayReport(
     mostPlayedMovies,
   };
 }
+
+export interface TopPlayedSummary {
+  itemType: 'film' | 'serie' | 'anime' | 'pinoy' | 'custom';
+  itemId: string;
+  title: string;
+  poster: string | null;
+  path: string;
+  plays: number;
+}
+
+export function getTopPlayedTitles(days = 7, limit = 10): TopPlayedSummary[] {
+  const now = new Date();
+  const todayUtcMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const startDate = utcDayKey(todayUtcMs - Math.max(0, days - 1) * 86_400_000);
+  const endDate = utcDayKey(todayUtcMs);
+  const byDay = new Map<string, PlayDailyBucket>();
+
+  try {
+    const rows = selectPlayRangeStmt.all(startDate, endDate) as Array<{
+      day: string;
+      total_plays: number;
+      movie_plays: number;
+      series_plays: number;
+      items_json: string;
+    }>;
+    for (const r of rows) {
+      let parsedItems: Record<string, PlayDailyItemBucket> = {};
+      try {
+        const raw = JSON.parse(r.items_json) as Record<string, PlayDailyItemBucket>;
+        if (raw && typeof raw === 'object') parsedItems = raw;
+      } catch {
+        parsedItems = {};
+      }
+      byDay.set(r.day, {
+        day: r.day,
+        totalPlays: Number(r.total_plays) || 0,
+        moviePlays: Number(r.movie_plays) || 0,
+        seriesPlays: Number(r.series_plays) || 0,
+        items: parsedItems,
+      });
+    }
+  } catch {
+    // Ignore SQLite read error
+  }
+
+  for (const [day, cached] of playDailyCache.entries()) {
+    if (day >= startDate && day <= endDate) {
+      byDay.set(day, cached);
+    }
+  }
+
+  const agg = new Map<string, TopPlayedSummary>();
+  for (const b of byDay.values()) {
+    for (const [key, item] of Object.entries(b.items)) {
+      const plays = Number(item.plays) || 0;
+      if (plays <= 0) continue;
+      const prev = agg.get(key);
+      if (prev) {
+        prev.plays += plays;
+        if (item.title && item.title !== 'Titre sans nom') prev.title = item.title;
+        if (item.poster) prev.poster = item.poster;
+        if (item.path) prev.path = item.path;
+      } else {
+        agg.set(key, {
+          itemType: item.itemType,
+          itemId: item.itemId,
+          title: item.title,
+          poster: item.poster,
+          path: item.path,
+          plays,
+        });
+      }
+    }
+  }
+
+  return [...agg.values()]
+    .sort((a, b) => b.plays - a.plays || a.title.localeCompare(b.title))
+    .slice(0, limit);
+}
+

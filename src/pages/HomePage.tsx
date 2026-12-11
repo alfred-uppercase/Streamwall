@@ -1,12 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, ChevronLeft, ChevronRight, Play, X } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Film, Play, Tv, X } from 'lucide-react';
 import { getContentDetailPath, getContentTypeLabel } from '../shared/types';
-import type { Slide, WatchProgress } from '../shared/types';
+import type { RankingEntry, Slide, WatchProgress } from '../shared/types';
 import { api, useAuth } from '../lib/client';
 import { useDocumentTitle } from '../lib/siteConfig';
-import { PosterCard, PosterSkeletonGrid } from '../components/PosterCard';
+import { FavoriteButton, PosterCard, PosterSkeletonGrid } from '../components/PosterCard';
 import { ProCrownBadge, UserAvatar } from '../components/UserAvatar';
 
 const FALLBACK_CINEMA_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1794922115112.jpg';
@@ -481,45 +481,192 @@ export function HomePage() {
       )}
 
       {/* Top de la semaine */}
-      <section className="mb-8">
-        <div className="mb-5 flex items-baseline justify-between gap-4">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-foreground">Top de la semaine</h2>
-            <p className="mt-0.5 text-sm text-muted-foreground">
-              Les 6 titres les plus vus du catalogue
-            </p>
-          </div>
-        </div>
-        {data?.week.length ? (
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-5 md:grid-cols-4 lg:grid-cols-6">
-            {data.week.slice(0, 6).map((entry, idx) => (
-              <PosterCard
-                key={`wk-${entry.item.item_type}:${entry.item.id}`}
-                item={entry.item}
-                rankNumber={idx + 1}
-                subtitleOverride={
-                  entry.viewers > 0
-                    ? `${entry.viewers} spectateur${entry.viewers > 1 ? 's' : ''}`
-                    : undefined
-                }
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="rounded-xl border border-border bg-card p-8 text-center">
-            <p className="mb-4 text-sm text-muted-foreground">
-              Aucun visionnage membre enregistré cette semaine.
-            </p>
-            <Link
-              to="/catalogue"
-              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
-            >
-              <span>Explorer le catalogue</span>
-            </Link>
-          </div>
-        )}
-      </section>
+      <TopWeekRankingSection entries={data?.week ?? []} loading={homeQuery.isLoading} />
       </main>
     </div>
+  );
+}
+
+function TopWeekPoster({
+  entry,
+  rank,
+}: {
+  entry: RankingEntry;
+  rank: number;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [entry.item.poster]);
+
+  const detailPath = getContentDetailPath(entry.item.item_type, entry.item.id);
+  const showImg = Boolean(entry.item.poster && !imgFailed);
+  const isFilmLike =
+    entry.item.item_type === 'film' ||
+    entry.item.item_type === 'pinoy' ||
+    entry.item.item_type.startsWith('custom:');
+  const playsCount = Math.max(0, Number(entry.plays) || 0);
+  const isTwoDigits = rank >= 10;
+
+  return (
+    <div
+      className={`group relative shrink-0 snap-start ${
+        isTwoDigits ? 'pl-12 sm:pl-[4.5rem] md:pl-[5.25rem]' : 'pl-8 sm:pl-12 md:pl-14'
+      }`}
+    >
+      <div className="w-[7.75rem] sm:w-[9.5rem] md:w-[10.5rem]">
+        <div className="relative">
+          <span
+            aria-hidden="true"
+            className={`top-rank-number pointer-events-none absolute bottom-0 z-0 text-[5.5rem] sm:text-[7.75rem] md:text-[8.75rem] ${
+              isTwoDigits
+                ? '-left-12 sm:-left-[4.5rem] md:-left-[5.25rem]'
+                : '-left-8 sm:-left-12 md:-left-14'
+            }`}
+          >
+            {rank}
+          </span>
+          <Link
+            to={detailPath}
+            className="relative z-10 block aspect-[2/3] w-full overflow-hidden rounded-lg border border-border bg-card shadow-md transition-colors duration-200 group-hover:border-primary/80 focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {showImg ? (
+              <img
+                src={entry.item.poster!}
+                alt={entry.item.titre}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              />
+            ) : (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-b from-card to-background p-3 text-center">
+                {isFilmLike ? (
+                  <Film className="size-6 sm:size-8 text-primary/70" />
+                ) : (
+                  <Tv className="size-6 sm:size-8 text-primary/70" />
+                )}
+                <span className="line-clamp-3 font-display text-[11px] sm:text-sm font-semibold text-foreground/90">
+                  {entry.item.titre}
+                </span>
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+              <span className="inline-flex size-8 sm:size-11 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg">
+                <Play className="size-3.5 sm:size-5 fill-current ml-0.5" />
+              </span>
+            </div>
+          </Link>
+          <div className="absolute right-1.5 top-1.5 sm:right-2 sm:top-2 z-20">
+            <FavoriteButton item={entry.item} compact />
+          </div>
+        </div>
+
+        <Link to={detailPath} className="mt-2 block focus-visible:outline-none">
+          <h3 className="line-clamp-1 text-xs sm:text-sm font-semibold text-foreground transition-colors group-hover:text-primary leading-tight">
+            {entry.item.titre}
+          </h3>
+          <p className="mt-1 flex items-center gap-1.5 text-[11px] sm:text-xs font-medium text-muted-foreground tabular-nums leading-tight">
+            <Play className="size-3 fill-current text-red-500 shrink-0" />
+            <span className="truncate">
+              {playsCount.toLocaleString('fr-FR')} {playsCount > 1 ? 'plays' : 'play'}
+            </span>
+          </p>
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function TopWeekRankingSection({
+  entries,
+  loading,
+}: {
+  entries: RankingEntry[];
+  loading: boolean;
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const topEntries = entries.slice(0, 10);
+
+  const scrollStrip = (direction: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const distance = Math.max(280, Math.round(el.clientWidth * 0.72));
+    el.scrollBy({ left: direction * distance, behavior: 'smooth' });
+  };
+
+  return (
+    <section className="mb-8" aria-label="Top de la semaine">
+      <div className="mb-5 flex items-end justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="font-display text-2xl font-bold text-foreground">Top de la semaine</h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            Les 10 titres les plus lancés cette semaine
+          </p>
+        </div>
+
+        {topEntries.length > 0 && (
+          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="Faire défiler le classement vers la gauche"
+              onClick={() => scrollStrip(-1)}
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
+            >
+              <ChevronLeft className="size-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Faire défiler le classement vers la droite"
+              onClick={() => scrollStrip(1)}
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
+            >
+              <ChevronRight className="size-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {loading ? (
+        <div className="flex gap-4 sm:gap-6 overflow-hidden pb-2">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div key={idx} className="shrink-0 pl-8 sm:pl-12">
+              <div className="w-[7.75rem] sm:w-[9.5rem] md:w-[10.5rem] space-y-2">
+                <div className="aspect-[2/3] w-full animate-pulse rounded-lg border border-border bg-card" />
+                <div className="h-3.5 w-3/4 animate-pulse rounded bg-card" />
+                <div className="h-3 w-1/2 animate-pulse rounded bg-card" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : topEntries.length ? (
+        <div
+          ref={scrollerRef}
+          className="no-scrollbar flex items-start gap-4 sm:gap-5 md:gap-6 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-2 pr-4"
+        >
+          {topEntries.map((entry, idx) => (
+            <TopWeekPoster
+              key={`wk-${entry.item.item_type}:${entry.item.id}`}
+              entry={entry}
+              rank={idx + 1}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-border bg-card p-8 text-center">
+          <p className="mb-4 text-sm text-muted-foreground">
+            Aucune lecture enregistrée cette semaine.
+          </p>
+          <Link
+            to="/catalogue"
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
+          >
+            <span>Explorer le catalogue</span>
+          </Link>
+        </div>
+      )}
+    </section>
   );
 }
