@@ -5,7 +5,7 @@ import { ArrowRight, ChevronLeft, ChevronRight, Film, Play, Tv, X } from 'lucide
 import { getContentDetailPath, getContentTypeLabel } from '../shared/types';
 import type { RankingEntry, Slide, WatchProgress } from '../shared/types';
 import { api, useAuth } from '../lib/client';
-import { useDocumentTitle } from '../lib/siteConfig';
+import { useDocumentTitle, useSiteConfig } from '../lib/siteConfig';
 import { FavoriteButton, PosterCard, PosterSkeletonGrid } from '../components/PosterCard';
 import { ProCrownBadge, UserAvatar } from '../components/UserAvatar';
 
@@ -490,9 +490,11 @@ export function HomePage() {
 function TopWeekPoster({
   entry,
   rank,
+  showPlays,
 }: {
   entry: RankingEntry;
   rank: number;
+  showPlays: boolean;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -568,12 +570,14 @@ function TopWeekPoster({
           <h3 className="line-clamp-1 text-xs sm:text-sm font-semibold text-foreground transition-colors group-hover:text-primary leading-tight">
             {entry.item.titre}
           </h3>
-          <p className="mt-1 flex items-center gap-1.5 text-[11px] sm:text-xs font-medium text-muted-foreground tabular-nums leading-tight">
-            <Play className="size-3 fill-current text-red-500 shrink-0" />
-            <span className="truncate">
-              {playsCount.toLocaleString('fr-FR')} {playsCount > 1 ? 'plays' : 'play'}
-            </span>
-          </p>
+          {showPlays && (
+            <p className="mt-1 flex items-center gap-1.5 text-[11px] sm:text-xs font-medium text-muted-foreground tabular-nums leading-tight">
+              <Play className="size-3 fill-current text-red-500 shrink-0" />
+              <span className="truncate">
+                {playsCount.toLocaleString('fr-FR')} {playsCount > 1 ? 'plays' : 'play'}
+              </span>
+            </p>
+          )}
         </Link>
       </div>
     </div>
@@ -587,6 +591,7 @@ function TopWeekRankingSection({
   entries: RankingEntry[];
   loading: boolean;
 }) {
+  const { showTopWeekPlays = true } = useSiteConfig();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const topEntries = entries.slice(0, 10);
 
@@ -651,6 +656,7 @@ function TopWeekRankingSection({
               key={`wk-${entry.item.item_type}:${entry.item.id}`}
               entry={entry}
               rank={idx + 1}
+              showPlays={showTopWeekPlays}
             />
           ))}
         </div>

@@ -665,9 +665,10 @@ export const api = {
       method: 'POST',
     }),
   adminSaveSiteConfig: (payload: {
-    siteName: string;
+    siteName?: string;
     faviconUrl?: string;
     faviconUploadDataUrl?: string | null;
+    showTopWeekPlays?: boolean;
   }) =>
     apiRequest<{ site: SiteConfig }>('/api/admin/settings/site', {
       method: 'PUT',

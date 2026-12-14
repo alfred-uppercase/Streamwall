@@ -4579,4 +4579,41 @@ test('Top de la semaine (/api/home week) ranks by total plays across guests and 
       'Expected week ranking to be sorted descending by total plays'
     );
   }
+
+  // Admin can hide and re-show Top 10 plays count via /api/admin/settings/site
+  const adminRes = await fetch(`${baseUrl}/api/auth/demo-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'admin' }),
+  });
+  const adminAuth = (await adminRes.json()) as { token: string };
+
+  try {
+    const hideRes = await fetch(`${baseUrl}/api/admin/settings/site`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ showTopWeekPlays: false }),
+    });
+    assert.equal(hideRes.status, 200);
+    const hideJson = (await hideRes.json()) as { site: { showTopWeekPlays?: boolean } };
+    assert.equal(hideJson.site.showTopWeekPlays, false);
+
+    const cfgHiddenRes = await fetch(`${baseUrl}/api/site/config`);
+    assert.equal(cfgHiddenRes.status, 200);
+    const cfgHidden = (await cfgHiddenRes.json()) as { showTopWeekPlays?: boolean };
+    assert.equal(cfgHidden.showTopWeekPlays, false);
+  } finally {
+    await fetch(`${baseUrl}/api/admin/settings/site`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ showTopWeekPlays: true }),
+    });
+  }
 });
+

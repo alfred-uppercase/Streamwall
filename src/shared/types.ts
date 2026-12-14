@@ -427,6 +427,7 @@ export type RuntimeMode = 'debug' | 'production';
 export interface SiteConfig {
   siteName: string;
   faviconUrl: string;
+  showTopWeekPlays?: boolean;
   guestPlayerNotice?: GuestPlayerNoticeConfig;
   setupRequired?: boolean;
   runtimeMode?: RuntimeMode;

@@ -327,6 +327,7 @@ export function AdminPage() {
   const [siteNameInput, setSiteNameInput] = useState('');
   const [faviconUrlInput, setFaviconUrlInput] = useState('');
   const [faviconUploadDataUrl, setFaviconUploadDataUrl] = useState<string | null>(null);
+  const [showTopWeekPlaysInput, setShowTopWeekPlaysInput] = useState(true);
 
   const [originInput, setOriginInput] = useState('');
   const [catalogueApiUrlInput, setCatalogueApiUrlInput] = useState('/api/korotoko.php');
@@ -369,6 +370,12 @@ export function AdminPage() {
       if (!faviconUrlInput) setFaviconUrlInput(settingsQuery.data.site.faviconUrl);
     }
   }, [settingsQuery.data?.site, siteNameInput, faviconUrlInput]);
+
+  useEffect(() => {
+    if (typeof settingsQuery.data?.site?.showTopWeekPlays === 'boolean') {
+      setShowTopWeekPlaysInput(settingsQuery.data.site.showTopWeekPlays);
+    }
+  }, [settingsQuery.data?.site?.showTopWeekPlays]);
 
   useEffect(() => {
     if (settingsQuery.data?.origin && !originInput) {
@@ -426,18 +433,20 @@ export function AdminPage() {
 
   const saveSiteConfigMutation = useMutation({
     mutationFn: (payload: {
-      siteName: string;
+      siteName?: string;
       faviconUrl?: string;
       faviconUploadDataUrl?: string | null;
+      showTopWeekPlays?: boolean;
     }) => api.adminSaveSiteConfig(payload),
     onSuccess: (res) => {
       setSiteNameInput(res.site.siteName);
       setFaviconUrlInput(res.site.faviconUrl);
+      setShowTopWeekPlaysInput(res.site.showTopWeekPlays !== false);
       setFaviconUploadDataUrl(null);
       if (faviconFileInputRef.current) faviconFileInputRef.current.value = '';
       void queryClient.invalidateQueries({ queryKey: ['site-config'] });
       void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
-      toast.success('Nom du site et favicon enregistrés');
+      toast.success('Configuration du site enregistrée');
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Enregistrement impossible'),
   });
@@ -1741,6 +1750,7 @@ export function AdminPage() {
                   siteName: siteNameInput.trim(),
                   faviconUrl: faviconUrlInput.trim(),
                   faviconUploadDataUrl,
+                  showTopWeekPlays: showTopWeekPlaysInput,
                 });
               }}
               className="space-y-4"
@@ -1788,6 +1798,23 @@ export function AdminPage() {
                   </div>
                 </label>
               </div>
+
+              <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-border bg-background/60 px-4 py-3 text-xs">
+                <div>
+                  <span className="block font-medium text-foreground">
+                    Afficher le nombre de vues (plays) sur le Top de la semaine (Top 10)
+                  </span>
+                  <span className="mt-0.5 block text-muted-foreground">
+                    Décochez pour masquer le compteur de lectures sous les affiches du Top 10 sur l’accueil.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={showTopWeekPlaysInput}
+                  onChange={(e) => setShowTopWeekPlaysInput(e.target.checked)}
+                  className="size-4 shrink-0 accent-primary"
+                />
+              </label>
 
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-background/60 p-4">
                 <div className="flex flex-wrap items-center gap-3">

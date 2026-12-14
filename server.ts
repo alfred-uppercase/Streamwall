@@ -460,6 +460,7 @@ interface DatabaseShape {
     film_download_message?: string;
     site_name?: string;
     favicon_url?: string;
+    show_top_week_plays?: boolean;
     runtime_mode?: RuntimeMode;
     inspect_redirect_url?: string;
     players: PlayerTemplates;
@@ -1240,6 +1241,7 @@ async function hydrateCoreSettingsFromSupabaseIfUnset(): Promise<void> {
     'film_download_message',
     'site_name',
     'favicon_url',
+    'show_top_week_plays',
     ...PLAYER_KEYS,
   ]);
   if (Object.keys(remote).length === 0) return;
@@ -1275,6 +1277,13 @@ async function hydrateCoreSettingsFromSupabaseIfUnset(): Promise<void> {
   fillIfEmpty(db.settings.favicon_url, remote.favicon_url, (v) => {
     db.settings.favicon_url = v;
   });
+  if (
+    db.settings.show_top_week_plays === undefined &&
+    (remote.show_top_week_plays === 'true' || remote.show_top_week_plays === 'false')
+  ) {
+    db.settings.show_top_week_plays = remote.show_top_week_plays === 'true';
+    dirty = true;
+  }
   if (dirty) {
     saveDb(db);
   }
@@ -1493,6 +1502,7 @@ const DEFAULT_INSPECT_REDIRECT_URL = 'https://www.google.com';
 const DEFAULT_SITE_CONFIG: SiteConfig = {
   siteName: 'StreamWall',
   faviconUrl: '/favicon.ico',
+  showTopWeekPlays: true,
 };
 
 function isSetupCompleted(): boolean {
@@ -1548,6 +1558,7 @@ async function getSiteConfig(): Promise<SiteConfig> {
   return {
     siteName: (db.settings.site_name || DEFAULT_SITE_CONFIG.siteName).trim() || DEFAULT_SITE_CONFIG.siteName,
     faviconUrl: (db.settings.favicon_url || DEFAULT_SITE_CONFIG.faviconUrl).trim() || DEFAULT_SITE_CONFIG.faviconUrl,
+    showTopWeekPlays: db.settings.show_top_week_plays !== false,
     guestPlayerNotice,
     setupRequired: !isSetupCompleted(),
     runtimeMode: getRuntimeMode(),
@@ -7885,11 +7896,15 @@ export async function createApiApp(): Promise<express.Express> {
 
     db.settings.site_name = rawName;
     db.settings.favicon_url = nextFaviconUrl;
+    if (typeof req.body?.showTopWeekPlays === 'boolean') {
+      db.settings.show_top_week_plays = req.body.showTopWeekPlays;
+    }
     saveDb(db);
     invalidateSbSettingsCache();
     scheduleSupabaseSettingSync({
       site_name: rawName,
       favicon_url: nextFaviconUrl,
+      show_top_week_plays: String(db.settings.show_top_week_plays !== false),
     });
     bumpClientCacheVersion('Mise à jour identité du site');
 

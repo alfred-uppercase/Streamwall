@@ -6,6 +6,7 @@ import { api } from './client';
 const DEFAULT_SITE_CONFIG: SiteConfig = {
   siteName: 'StreamWall',
   faviconUrl: '/favicon.ico',
+  showTopWeekPlays: true,
 };
 
 const SiteConfigContext = createContext<SiteConfig>(DEFAULT_SITE_CONFIG);

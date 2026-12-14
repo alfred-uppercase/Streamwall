@@ -6,6 +6,8 @@ import {
   ArrowRight,
   Check,
   Database,
+  Eye,
+  EyeOff,
   Film,
   Globe,
   LayoutGrid,
@@ -29,6 +31,7 @@ import type {
   Item,
 } from '../shared/types';
 import { api } from '../lib/client';
+import { useSiteConfig } from '../lib/siteConfig';
 
 const MAX_ITEMS = 18;
 
@@ -109,6 +112,23 @@ function sanitizePosterUrl(raw: string | null | undefined): string | null {
 
 export function AdminHomeSectionsTab() {
   const queryClient = useQueryClient();
+  const { showTopWeekPlays = true } = useSiteConfig();
+
+  const toggleTopWeekPlaysMutation = useMutation({
+    mutationFn: (nextVisible: boolean) =>
+      api.adminSaveSiteConfig({ showTopWeekPlays: nextVisible }),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['site-config'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+      toast.success(
+        res.site.showTopWeekPlays !== false
+          ? 'Nombre de vues affiché sur le Top 10'
+          : 'Nombre de vues masqué sur le Top 10'
+      );
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : 'Mise à jour impossible'),
+  });
 
   const sectionsQuery = useQuery({
     queryKey: ['admin-home-sections'],
@@ -376,6 +396,34 @@ export function AdminHomeSectionsTab() {
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Left Column: Existing Home Sections */}
       <aside className="lg:col-span-4 space-y-4">
+        <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="font-display text-sm font-semibold text-foreground">
+                Top de la semaine (Top 10)
+              </h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Afficher ou cacher le nombre de vues (plays) sous chaque affiche du Top 10.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showTopWeekPlays}
+              disabled={toggleTopWeekPlaysMutation.isPending}
+              onClick={() => toggleTopWeekPlaysMutation.mutate(!showTopWeekPlays)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                showTopWeekPlays
+                  ? 'border-primary/60 bg-primary/15 text-primary hover:bg-primary/25'
+                  : 'border-border bg-background text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {showTopWeekPlays ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
+              <span>{showTopWeekPlays ? 'Affiché' : 'Masqué'}</span>
+            </button>
+          </div>
+        </div>
+
         <div className="rounded-xl border border-border bg-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-semibold text-foreground">
