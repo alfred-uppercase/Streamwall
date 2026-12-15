@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -11,6 +12,7 @@ import {
   ExternalLink,
   Film,
   Flag,
+  Info,
   Lock,
   Maximize2,
   Minimize2,
@@ -32,6 +34,7 @@ import type {
   Item,
   ItemType,
   LockedFilmDownloadItem,
+  ProviderDownloadLink,
   SeasonMeta,
 } from '../shared/types';
 import { api, useAuth, useSetWatchingItem } from '../lib/client';
@@ -142,6 +145,141 @@ function EpisodeStill({
   );
 }
 
+function ProviderDownloadLinkItem({
+  dl,
+  linkKey,
+  variant,
+  onArmed,
+  onCleared,
+}: {
+  dl: ProviderDownloadLink;
+  linkKey: string;
+  variant: 'wrap' | 'stack';
+  onArmed: (key: string, label: string) => void;
+  onCleared: (key: string) => void;
+}) {
+  const gate = useDownloadSmartlinkGate(linkKey);
+
+  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (gate.step === '1/2') {
+      e.preventDefault();
+      gate.handleWatchAttempt(() => {});
+      onArmed(linkKey, dl.provider);
+      return;
+    }
+    gate.handleWatchAttempt(() => {});
+    onCleared(linkKey);
+  };
+
+  if (variant === 'stack') {
+    return (
+      <a
+        href={dl.link}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={handleClick}
+        className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left transition-colors hover:border-primary/70 hover:bg-accent"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <Download className="size-4 shrink-0 text-primary" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-semibold capitalize text-foreground">
+              {dl.provider}
+            </p>
+            {dl.lang && (
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
+                  {dl.lang}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 text-xs font-semibold text-foreground">
+          <SmartlinkButtonCounter step={gate.step} />
+          <ExternalLink className="size-3.5 text-muted-foreground" />
+        </div>
+      </a>
+    );
+  }
+
+  return (
+    <a
+      href={dl.link}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={handleClick}
+      className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
+    >
+      <Download className="size-3.5 shrink-0 text-primary" />
+      <span className="capitalize">{dl.provider}</span>
+      {dl.lang && (
+        <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
+          {dl.lang}
+        </span>
+      )}
+      <SmartlinkButtonCounter step={gate.step} />
+      <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+    </a>
+  );
+}
+
+function ProviderDownloadList({
+  links,
+  keyPrefix,
+  variant,
+}: {
+  links: ProviderDownloadLink[];
+  keyPrefix: string;
+  variant: 'wrap' | 'stack';
+}) {
+  const { smartlinkActive, smartlink } = useDownloadSmartlinkGate(`${keyPrefix}:meta`);
+  const [armedProvider, setArmedProvider] = useState<{ key: string; label: string } | null>(null);
+
+  useEffect(() => {
+    setArmedProvider(null);
+  }, [keyPrefix]);
+
+  return (
+    <div className="space-y-2.5">
+      {smartlinkActive && smartlink && (
+        armedProvider ? (
+          <p className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+            <span>
+              Onglet ouvert pour <strong className="capitalize font-semibold text-foreground">{armedProvider.label}</strong> — cliquez une deuxième fois sur{' '}
+              <strong className="font-semibold text-foreground">2/2</strong> pour ouvrir ce lien.
+            </span>
+          </p>
+        ) : (
+          <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Info className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+            <span>{smartlink.noticeMessage}</span>
+          </p>
+        )
+      )}
+
+      <div className={variant === 'wrap' ? 'flex flex-wrap gap-2.5' : 'space-y-2'}>
+        {links.map((dl, idx) => {
+          const linkKey = `${keyPrefix}:${idx}:${dl.provider}:${dl.link}`;
+          return (
+            <ProviderDownloadLinkItem
+              key={linkKey}
+              dl={dl}
+              linkKey={linkKey}
+              variant={variant}
+              onArmed={(key, label) => setArmedProvider({ key, label })}
+              onCleared={(key) =>
+                setArmedProvider((prev) => (prev?.key === key ? null : prev))
+              }
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function DetailPage() {
   const params = useParams<{ type: string; id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -185,7 +323,6 @@ export function DetailPage() {
     : 'film') as ItemType;
   const id = params.id ?? '';
   const smartlinkGate = useSmartlinkGate(`${type}:${id}`);
-  const downloadSmartlinkGate = useDownloadSmartlinkGate(`dl:${type}:${id}`);
 
   const [backdropFailed, setBackdropFailed] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
@@ -1024,42 +1161,11 @@ export function DetailPage() {
                     </span>
                   </div>
 
-                  {downloadSmartlinkGate.smartlinkActive && (
-                    <SmartlinkInlineNotice
-                      smartlink={downloadSmartlinkGate.smartlink}
-                      unlocked={downloadSmartlinkGate.unlocked}
-                      armedNotice={downloadSmartlinkGate.armedNotice}
-                      actionLabel="ouvrir le lien de téléchargement"
-                    />
-                  )}
-
-                  <div className="flex flex-wrap gap-2.5">
-                    {providerDownloads.map((dl, idx) => (
-                      <a
-                        key={`provider-dl-${idx}-${dl.provider}-${dl.link}`}
-                        href={dl.link}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => {
-                          if (downloadSmartlinkGate.step === '1/2') {
-                            e.preventDefault();
-                          }
-                          downloadSmartlinkGate.handleWatchAttempt(() => {});
-                        }}
-                        className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
-                      >
-                        <Download className="size-3.5 shrink-0 text-primary" />
-                        <span className="capitalize">{dl.provider}</span>
-                        {dl.lang && (
-                          <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
-                            {dl.lang}
-                          </span>
-                        )}
-                        <SmartlinkButtonCounter step={downloadSmartlinkGate.step} />
-                        <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
-                      </a>
-                    ))}
-                  </div>
+                  <ProviderDownloadList
+                    links={providerDownloads}
+                    keyPrefix={`dl:${type}:${id}`}
+                    variant="wrap"
+                  />
                 </div>
               )}
             </div>
@@ -1948,52 +2054,11 @@ export function DetailPage() {
                         </span>
                       </div>
 
-                      {downloadSmartlinkGate.smartlinkActive && (
-                        <SmartlinkInlineNotice
-                          smartlink={downloadSmartlinkGate.smartlink}
-                          unlocked={downloadSmartlinkGate.unlocked}
-                          armedNotice={downloadSmartlinkGate.armedNotice}
-                          actionLabel="ouvrir le lien de téléchargement"
-                        />
-                      )}
-
-                      <div className="space-y-2">
-                        {modalProviders.map((dl, idx) => (
-                          <a
-                            key={`ep-provider-dl-${idx}-${dl.provider}-${dl.link}`}
-                            href={dl.link}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => {
-                              if (downloadSmartlinkGate.step === '1/2') {
-                                e.preventDefault();
-                              }
-                              downloadSmartlinkGate.handleWatchAttempt(() => {});
-                            }}
-                            className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left transition-colors hover:border-primary/70 hover:bg-accent"
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-3">
-                              <Download className="size-4 shrink-0 text-primary" />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-xs font-semibold capitalize text-foreground">
-                                  {dl.provider}
-                                </p>
-                                {dl.lang && (
-                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                    <span className="inline-flex items-center rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
-                                      {dl.lang}
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-2 text-xs font-semibold text-foreground">
-                              <SmartlinkButtonCounter step={downloadSmartlinkGate.step} />
-                              <ExternalLink className="size-3.5 text-muted-foreground" />
-                            </div>
-                          </a>
-                        ))}
-                      </div>
+                      <ProviderDownloadList
+                        links={modalProviders}
+                        keyPrefix={`dl:${type}:${id}:s${episodeDownloadModal.episode.saison}e${episodeDownloadModal.episode.episode}`}
+                        variant="stack"
+                      />
                     </div>
                   )}
                 </div>

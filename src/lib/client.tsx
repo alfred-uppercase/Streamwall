@@ -1293,7 +1293,10 @@ export const api = {
     }>('/api/admin/tv/refresh', { method: 'POST' }),
 
   // Ads, Smartlink & Cache Management
-  adsConfig: () => apiRequest<PublicAdsConfig>('/api/ads/config'),
+  adsConfig: (options?: { previewGuest?: boolean }) =>
+    apiRequest<PublicAdsConfig>(
+      options?.previewGuest ? '/api/ads/config?previewGuest=1' : '/api/ads/config'
+    ),
   adminAds: () => apiRequest<{ config: AdsConfig }>('/api/admin/ads'),
   adminSaveAds: (payload: Partial<AdsConfig>) =>
     apiRequest<{ config: AdsConfig; cacheVersion: string }>('/api/admin/ads', {

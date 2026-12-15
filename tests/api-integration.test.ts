@@ -5029,7 +5029,7 @@ test('Admin downloadSmartlink config validates URLs and enforces audience target
     };
     assert.equal(memberAds.downloadSmartlink?.url, 'https://dl-ads.example.com/smart');
 
-    // Admin does NOT receive downloadSmartlink
+    // Admin does NOT receive downloadSmartlink normally
     const adminAds = (await (
       await fetch(`${baseUrl}/api/ads/config`, {
         headers: { Authorization: `Bearer ${adminAuth.token}` },
@@ -5038,6 +5038,42 @@ test('Admin downloadSmartlink config validates URLs and enforces audience target
       downloadSmartlink: { url: string } | null;
     };
     assert.equal(adminAds.downloadSmartlink, null);
+
+    // Admin with ?previewGuest=1 receives guest preview config
+    const adminPreviewAds = (await (
+      await fetch(`${baseUrl}/api/ads/config?previewGuest=1`, {
+        headers: { Authorization: `Bearer ${adminAuth.token}` },
+      })
+    ).json()) as {
+      downloadSmartlink: { url: string } | null;
+    };
+    assert.equal(adminPreviewAds.downloadSmartlink?.url, 'https://dl-ads.example.com/smart');
+
+    // Non-admin member cannot spoof ?previewGuest=1 when audience is guests-only
+    const guestsOnlyRes = await fetch(`${baseUrl}/api/admin/ads`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        downloadSmartlink: {
+          enabled: true,
+          url: 'https://dl-ads.example.com/smart',
+          audience: 'guests',
+        },
+      }),
+    });
+    assert.equal(guestsOnlyRes.status, 200);
+
+    const memberSpoofAds = (await (
+      await fetch(`${baseUrl}/api/ads/config?previewGuest=1`, {
+        headers: { Authorization: `Bearer ${memberAuth.token}` },
+      })
+    ).json()) as {
+      downloadSmartlink: { url: string } | null;
+    };
+    assert.equal(memberSpoofAds.downloadSmartlink, null);
   } finally {
     updateAdsConfig(createDefaultAdsConfig());
   }

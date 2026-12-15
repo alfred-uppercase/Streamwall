@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   CheckCircle2,
   Code2,
   Download,
   ExternalLink,
+  Eye,
   Info,
   Megaphone,
   Play,
@@ -15,6 +17,11 @@ import {
 import { toast } from 'sonner';
 import type { AdsAudienceRule, AdsConfig, SmartlinkTriggerMode } from '../shared/types';
 import { api } from '../lib/client';
+import {
+  clearSmartlinkTestStorage,
+  isAdminSmartlinkPreviewEnabled,
+  setAdminSmartlinkPreviewEnabled,
+} from '../lib/smartlink';
 
 const AUDIENCE_OPTIONS: { value: AdsAudienceRule; label: string; hint: string }[] = [
   {
@@ -49,6 +56,28 @@ const TRIGGER_MODE_OPTIONS: { value: SmartlinkTriggerMode; label: string; hint: 
     value: 'per_item',
     label: '1 fois par film / série (valable 30 min)',
     hint: '1er clic ouvre le Smartlink, 2e clic lance la vidéo ; fluide sur les épisodes.',
+  },
+  {
+    value: 'cooldown_minutes',
+    label: 'Intervalle minuté global (toutes les N minutes)',
+    hint: 'Déclenche le Smartlink au maximum une fois par fenêtre temporelle sur tout le site.',
+  },
+  {
+    value: 'per_session',
+    label: '1 fois par session navigateur',
+    hint: 'Une seule ouverture de Smartlink tant que l’onglet / session reste ouvert.',
+  },
+];
+
+const DOWNLOAD_TRIGGER_MODE_OPTIONS: {
+  value: SmartlinkTriggerMode;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    value: 'per_item',
+    label: '1 fois par lien provider (valable 30 min)',
+    hint: 'Chaque bouton provider (uqload, playmogo…) a son propre compteur 1/2 → 2/2 indépendant.',
   },
   {
     value: 'cooldown_minutes',
@@ -104,7 +133,14 @@ export function AdminAdsTab() {
   const [draft, setDraft] = useState<AdsConfig>(DEFAULT_DRAFT);
   const [initialized, setInitialized] = useState(false);
   const [previewStep, setPreviewStep] = useState<1 | 2>(1);
-  const [dlPreviewStep, setDlPreviewStep] = useState<1 | 2>(1);
+  const [dlPreviewSteps, setDlPreviewSteps] = useState<Record<string, 1 | 2>>({
+    uqload: 1,
+    playmogo: 1,
+  });
+  const [lastDlArmed, setLastDlArmed] = useState<string | null>(null);
+  const [adminPreviewGuest, setAdminPreviewGuest] = useState<boolean>(() =>
+    isAdminSmartlinkPreviewEnabled()
+  );
 
   const adsQuery = useQuery({
     queryKey: ['admin-ads'],
@@ -125,6 +161,22 @@ export function AdminAdsTab() {
     }
   }, [adsQuery.data?.config, initialized]);
 
+  const savedConfig = adsQuery.data?.config;
+  const hasUnsavedChanges = Boolean(
+    initialized &&
+      savedConfig &&
+      (draft.enabled !== savedConfig.enabled ||
+        draft.excludeAdminRoutes !== savedConfig.excludeAdminRoutes ||
+        draft.audience !== savedConfig.audience ||
+        draft.headEnabled !== savedConfig.headEnabled ||
+        draft.headCode !== savedConfig.headCode ||
+        draft.bodyEnabled !== savedConfig.bodyEnabled ||
+        draft.bodyCode !== savedConfig.bodyCode ||
+        JSON.stringify(draft.smartlink) !== JSON.stringify(savedConfig.smartlink) ||
+        JSON.stringify(draft.downloadSmartlink) !==
+          JSON.stringify(savedConfig.downloadSmartlink ?? DEFAULT_DRAFT.downloadSmartlink))
+  );
+
   const saveMutation = useMutation({
     mutationFn: (payload: AdsConfig) => api.adminSaveAds(payload),
     onSuccess: (res) => {
@@ -140,9 +192,38 @@ export function AdminAdsTab() {
     },
   });
 
+  function toggleAdminPreviewGuest(next: boolean) {
+    setAdminSmartlinkPreviewEnabled(next);
+    setAdminPreviewGuest(next);
+    void queryClient.invalidateQueries({ queryKey: ['ads-config'] });
+    toast.success(
+      next
+        ? 'Mode test visiteur activé sur ce navigateur : ouvrez un film ou une série pour tester le Smartlink.'
+        : 'Mode test visiteur désactivé.'
+    );
+  }
+
+  function handleResetClicks() {
+    clearSmartlinkTestStorage();
+    setPreviewStep(1);
+    setDlPreviewSteps({ uqload: 1, playmogo: 1 });
+    setLastDlArmed(null);
+    toast.success('Compteurs Smartlink (1/2) réinitialisés pour ce navigateur.');
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    saveMutation.mutate(draft);
+    saveMutation.mutate({
+      ...draft,
+      smartlink: {
+        ...draft.smartlink,
+        url: draft.smartlink.url.trim(),
+      },
+      downloadSmartlink: {
+        ...draft.downloadSmartlink,
+        url: draft.downloadSmartlink.url.trim(),
+      },
+    });
   }
 
   return (
@@ -166,14 +247,22 @@ export function AdminAdsTab() {
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={saveMutation.isPending}
-            className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Save className="size-4" />
-            <span>{saveMutation.isPending ? 'Enregistrement…' : 'Enregistrer la configuration'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {hasUnsavedChanges && (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-400">
+                <AlertTriangle className="size-3.5" />
+                <span>Modifications non enregistrées</span>
+              </span>
+            )}
+            <button
+              type="submit"
+              disabled={saveMutation.isPending}
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Save className="size-4" />
+              <span>{saveMutation.isPending ? 'Enregistrement…' : 'Enregistrer la configuration'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
@@ -318,9 +407,21 @@ export function AdminAdsTab() {
       <section className="rounded-xl border border-border bg-card p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
           <div>
-            <h3 className="font-display text-base font-semibold text-foreground">
-              Smartlink au lancement des vidéos (Règle des 2 clics)
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-display text-base font-semibold text-foreground">
+                Smartlink au lancement des vidéos (Règle des 2 clics)
+              </h3>
+              {savedConfig?.smartlink.enabled && savedConfig?.smartlink.url ? (
+                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                  <CheckCircle2 className="size-3" />
+                  <span>Actif sur le site</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                  Inactif
+                </span>
+              )}
+            </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
               Avertit le visiteur avant de lancer la lecture : le 1er clic sur « Regarder » ouvre
               l’onglet publicitaire Smartlink, et le 2e clic démarre immédiatement la vidéo.
@@ -342,13 +443,51 @@ export function AdminAdsTab() {
           </label>
         </div>
 
+        {/* Admin Testing & Audience Clarification */}
+        <div className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1 text-xs">
+            <p className="font-semibold text-foreground flex items-center gap-1.5">
+              <Eye className="size-3.5 text-amber-400" />
+              <span>Pourquoi je ne le vois pas en étant connecté Admin ?</span>
+            </p>
+            <p className="text-muted-foreground">
+              Avec le ciblage « Visiteurs + Membres gratuits », les administrateurs et abonnés Pro
+              sont automatiquement exclus. Activez le mode test visiteur ci-contre pour simuler un
+              visiteur dans ce navigateur après avoir enregistré.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => toggleAdminPreviewGuest(!adminPreviewGuest)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                adminPreviewGuest
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                  : 'border-border bg-background text-foreground hover:bg-accent'
+              }`}
+            >
+              <Eye className="size-3.5" />
+              <span>{adminPreviewGuest ? 'Test visiteur actif' : 'Tester en visiteur'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleResetClicks}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground whitespace-nowrap"
+            >
+              <RotateCcw className="size-3" />
+              <span>Réinitialiser 1/2</span>
+            </button>
+          </div>
+        </div>
+
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block text-sm md:col-span-2">
             <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
               URL du Smartlink (https://...)
             </span>
             <input
-              type="url"
+              type="text"
+              inputMode="url"
               value={draft.smartlink.url}
               onChange={(e) =>
                 setDraft((prev) => ({
@@ -565,9 +704,21 @@ export function AdminAdsTab() {
               <Download className="size-5" />
             </div>
             <div>
-              <h3 className="font-display text-base font-semibold text-foreground">
-                Smartlink Ads avant Providers Download
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-base font-semibold text-foreground">
+                  Smartlink Ads avant Providers Download
+                </h3>
+                {savedConfig?.downloadSmartlink?.enabled && savedConfig?.downloadSmartlink?.url ? (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                    <CheckCircle2 className="size-3" />
+                    <span>Actif sur le site</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                    Inactif
+                  </span>
+                )}
+              </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 Ouvre un onglet publicitaire Smartlink avant l’ouverture des liens directs{' '}
                 <strong className="text-foreground">Providers Download</strong> (uqload, playmogo, etc.) pour les films et épisodes. Les liens 1fichier restent protégés par Link Protect.
@@ -619,7 +770,8 @@ export function AdminAdsTab() {
             </div>
             <input
               id="download-smartlink-url"
-              type="url"
+              type="text"
+              inputMode="url"
               value={draft.downloadSmartlink.url}
               onChange={(e) =>
                 setDraft((prev) => ({
@@ -675,7 +827,7 @@ export function AdminAdsTab() {
                 }
                 className="w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none"
               >
-                {TRIGGER_MODE_OPTIONS.map((opt) => (
+                {DOWNLOAD_TRIGGER_MODE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -729,15 +881,18 @@ export function AdminAdsTab() {
           </label>
         </div>
 
-        {/* Live Preview for Providers Download Button */}
+        {/* Live Preview for Providers Download Buttons (independent per-link counters) */}
         <div className="rounded-xl border border-border bg-background/70 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-muted-foreground">
-              Aperçu du bouton Providers Download
+              Aperçu des boutons Providers Download (compteur indépendant par lien)
             </span>
             <button
               type="button"
-              onClick={() => setDlPreviewStep(1)}
+              onClick={() => {
+                setDlPreviewSteps({ uqload: 1, playmogo: 1 });
+                setLastDlArmed(null);
+              }}
               className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
             >
               <RotateCcw className="size-3" />
@@ -746,51 +901,76 @@ export function AdminAdsTab() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                if (dlPreviewStep === 1) {
-                  setDlPreviewStep(2);
-                } else {
-                  toast.success('2e clic : le lien Providers Download s’ouvre directement !');
-                }
-              }}
-              className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent whitespace-nowrap"
-            >
-              <Download className="size-3.5 shrink-0 text-primary" />
-              <span>uqload</span>
-              <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
-                VFQ
-              </span>
-              <span className="tabular-nums">{dlPreviewStep === 1 ? '1/2' : '2/2'}</span>
-              <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
-            </button>
+            {(['uqload', 'playmogo'] as const).map((provider) => {
+              const step = dlPreviewSteps[provider] ?? 1;
+              return (
+                <button
+                  key={provider}
+                  type="button"
+                  onClick={() => {
+                    if (step === 1) {
+                      setDlPreviewSteps((prev) => ({ ...prev, [provider]: 2 }));
+                      setLastDlArmed(provider);
+                    } else {
+                      toast.success(`2e clic : le lien ${provider} s’ouvre directement !`);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent whitespace-nowrap"
+                >
+                  <Download className="size-3.5 shrink-0 text-primary" />
+                  <span>{provider}</span>
+                  <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
+                    VFQ
+                  </span>
+                  <span className="tabular-nums">{step === 1 ? '1/2' : '2/2'}</span>
+                  <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+                </button>
+              );
+            })}
 
-            {dlPreviewStep === 2 && draft.downloadSmartlink.url && (
+            {lastDlArmed && draft.downloadSmartlink.url && (
               <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
                 <ExternalLink className="size-3.5 text-primary" />
                 <span>
-                  Onglet pub ouvert discrètement : {draft.downloadSmartlink.url.slice(0, 48)}
+                  Onglet pub ouvert pour {lastDlArmed} : {draft.downloadSmartlink.url.slice(0, 42)}
                 </span>
               </span>
             )}
           </div>
 
           <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            {dlPreviewStep === 1 ? (
+            {lastDlArmed ? (
+              <>
+                <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
+                <span>
+                  Seul <strong className="text-foreground">{lastDlArmed}</strong> passe à{' '}
+                  <strong className="text-foreground">2/2</strong> — les autres liens gardent leur
+                  compteur <strong className="text-foreground">1/2</strong>.
+                </span>
+              </>
+            ) : (
               <>
                 <Info className="size-3.5 shrink-0 text-amber-400" />
                 <span>{draft.downloadSmartlink.noticeMessage}</span>
               </>
-            ) : (
-              <>
-                <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
-                <span>
-                  Le 2e clic ouvre directement le lien du lecteur (uqload, playmogo, etc.).
-                </span>
-              </>
             )}
           </p>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
+          {hasUnsavedChanges && (
+            <span className="text-xs font-medium text-amber-400">
+              Pensez à enregistrer pour appliquer vos réglages Smartlink
+            </span>
+          )}
+          <button
+            type="submit"
+            disabled={saveMutation.isPending}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Save className="size-4" />
+            <span>{saveMutation.isPending ? 'Enregistrement…' : 'Enregistrer la configuration'}</span>
+          </button>
         </div>
       </section>
     </form>

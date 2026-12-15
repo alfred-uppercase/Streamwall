@@ -10039,11 +10039,15 @@ export async function createApiApp(): Promise<express.Express> {
   app.get('/api/ads/config', async (req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     const auth = await resolveAuth(req).catch(() => null);
-    const viewer = {
-      isMember: Boolean(auth?.user),
-      isPro: Boolean(auth?.user?.isPro),
-      isAdmin: auth?.user?.role === 'admin',
-    };
+    const isAdminCaller = auth?.user?.role === 'admin';
+    const previewGuest = isAdminCaller && req.query.previewGuest === '1';
+    const viewer = previewGuest
+      ? { isMember: false, isPro: false, isAdmin: false }
+      : {
+          isMember: Boolean(auth?.user),
+          isPro: Boolean(auth?.user?.isPro),
+          isAdmin: isAdminCaller,
+        };
     res.json(getPublicAdsConfig(viewer));
   });
 
