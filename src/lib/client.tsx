@@ -61,6 +61,7 @@ import type {
   PublicAdsConfig,
   PushDispatchResult,
   PushStats,
+  RankingEntry,
   RuntimeMode,
   SetupStatusResponse,
   SiteConfig,
@@ -778,12 +779,16 @@ export const api = {
       maxItems: number;
       maxSections: number;
       builtinLastSeriesDeleted?: boolean;
+      builtinTopWeekDeleted?: boolean;
+      topWeekPreview?: RankingEntry[];
     }>('/api/admin/home-sections'),
   adminSaveHomeSection: (payload: Partial<HomeCustomSection>) =>
     apiRequest<{
       section: HomeCustomSection;
       sections: HomeCustomSection[];
       builtinLastSeriesDeleted?: boolean;
+      builtinTopWeekDeleted?: boolean;
+      topWeekPreview?: RankingEntry[];
     }>(
       payload.id
         ? `/api/admin/home-sections/${encodeURIComponent(payload.id)}`
@@ -798,16 +803,21 @@ export const api = {
       ok: boolean;
       sections: HomeCustomSection[];
       builtinLastSeriesDeleted?: boolean;
+      builtinTopWeekDeleted?: boolean;
+      topWeekPreview?: RankingEntry[];
     }>(`/api/admin/home-sections/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  adminRestoreBuiltinHomeSection: () =>
+  adminRestoreBuiltinHomeSection: (target: 'last_series' | 'top_week' = 'last_series') =>
     apiRequest<{
       section: HomeCustomSection;
       sections: HomeCustomSection[];
       builtinLastSeriesDeleted?: boolean;
+      builtinTopWeekDeleted?: boolean;
+      topWeekPreview?: RankingEntry[];
     }>('/api/admin/home-sections/restore-builtin', {
       method: 'POST',
+      body: JSON.stringify({ target }),
     }),
   adminTestHomeSectionApi: (apiConfig: HomeSectionApiConfig) =>
     apiRequest<HomeSectionApiTestResult>('/api/admin/home-sections/test-api', {

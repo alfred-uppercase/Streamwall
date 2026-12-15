@@ -5,13 +5,16 @@ import type {
   HomeSectionApiConfig,
   HomeSectionItem,
   HomeSectionSourceMode,
+  TopWeekExcludedItem,
 } from '../shared/types.ts';
 import { readModuleSnapshot, writeModuleSnapshot } from './persistentDb.ts';
 import { validatePinoyApiUrl } from './pinoyService.ts';
 
 export const BUILTIN_LAST_SERIES_ID = 'builtin_last_series';
+export const BUILTIN_TOP_WEEK_ID = 'builtin_top_week';
 export const MAX_HOME_SECTIONS = 20;
 export const MAX_ITEMS_PER_HOME_SECTION = 18;
+export const MAX_TOP_WEEK_EXCLUDED = 200;
 
 const SNAPSHOT_KEY = 'home_sections';
 
@@ -19,6 +22,8 @@ interface HomeSectionsSnapshotEnvelope {
   sections: HomeCustomSection[];
   builtinLastSeriesSeeded?: boolean;
   builtinLastSeriesDeleted?: boolean;
+  builtinTopWeekSeeded?: boolean;
+  builtinTopWeekDeleted?: boolean;
 }
 
 function cleanText(raw: unknown, maxLen: number): string {
@@ -240,6 +245,52 @@ export function createBuiltinLastSeriesSection(): HomeCustomSection {
   };
 }
 
+export function createBuiltinTopWeekSection(): HomeCustomSection {
+  const now = new Date().toISOString();
+  return {
+    id: BUILTIN_TOP_WEEK_ID,
+    title: 'Top de la semaine',
+    description: 'Les 10 titres les plus lancés cette semaine',
+    viewAllLabel: '',
+    viewAllPath: '',
+    enabled: true,
+    order: 90,
+    sourceMode: 'top_week',
+    items: [],
+    excludedItems: [],
+    isBuiltin: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function sanitizeExcludedItems(rawList: unknown): TopWeekExcludedItem[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: TopWeekExcludedItem[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawList) {
+    if (out.length >= MAX_TOP_WEEK_EXCLUDED) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>;
+    const id = cleanText(
+      typeof r.id === 'number' && Number.isFinite(r.id) ? String(r.id) : r.id,
+      160
+    );
+    const itemType = r.item_type;
+    if (!id || !isValidItemType(itemType)) continue;
+    const key = `${itemType}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      item_type: itemType,
+      id,
+      titre: cleanText(r.titre, 200) || `Titre #${id}`,
+      poster: sanitizePoster(r.poster),
+    });
+  }
+  return out;
+}
+
 function sortSections(list: HomeCustomSection[]): HomeCustomSection[] {
   return [...list].sort((a, b) => {
     if (a.order !== b.order) return a.order - b.order;
@@ -270,7 +321,12 @@ function normalizeSectionList(rawList: unknown): HomeCustomSection[] {
     const enabled = r.enabled !== false;
     const orderNum = Number(r.order);
     const order = Number.isFinite(orderNum) ? Math.max(0, Math.min(9999, Math.trunc(orderNum))) : (i + 1) * 10;
-    const sourceMode: HomeSectionSourceMode = r.sourceMode === 'api' ? 'api' : 'manual';
+    const sourceMode: HomeSectionSourceMode =
+      id === BUILTIN_TOP_WEEK_ID || r.sourceMode === 'top_week'
+        ? 'top_week'
+        : r.sourceMode === 'api'
+          ? 'api'
+          : 'manual';
 
     const apiSanitized = sanitizeHomeSectionApiConfig(r.apiConfig, false);
     const apiConfig = apiSanitized.ok ? apiSanitized.apiConfig : makeDefaultHomeSectionApiConfig();
@@ -288,6 +344,9 @@ function normalizeSectionList(rawList: unknown): HomeCustomSection[] {
       items.push(item);
     }
 
+    const excludedItems =
+      sourceMode === 'top_week' ? sanitizeExcludedItems(r.excludedItems) : undefined;
+
     out.push({
       id,
       title,
@@ -297,9 +356,13 @@ function normalizeSectionList(rawList: unknown): HomeCustomSection[] {
       enabled,
       order,
       sourceMode,
-      apiConfig,
+      ...(sourceMode !== 'top_week' ? { apiConfig } : {}),
       items,
-      isBuiltin: r.isBuiltin === true || id === BUILTIN_LAST_SERIES_ID,
+      ...(excludedItems ? { excludedItems } : {}),
+      isBuiltin:
+        r.isBuiltin === true ||
+        id === BUILTIN_LAST_SERIES_ID ||
+        id === BUILTIN_TOP_WEEK_ID,
       createdAt: cleanText(r.createdAt, 40) || now,
       updatedAt: cleanText(r.updatedAt, 40) || now,
     });
@@ -313,6 +376,8 @@ function loadInitialSnapshot(): HomeSectionsSnapshotEnvelope {
   let sections: HomeCustomSection[] = [];
   let builtinLastSeriesSeeded = false;
   let builtinLastSeriesDeleted = false;
+  let builtinTopWeekSeeded = false;
+  let builtinTopWeekDeleted = false;
 
   if (Array.isArray(raw)) {
     sections = normalizeSectionList(raw);
@@ -321,25 +386,45 @@ function loadInitialSnapshot(): HomeSectionsSnapshotEnvelope {
     sections = normalizeSectionList(obj.sections);
     builtinLastSeriesSeeded = obj.builtinLastSeriesSeeded === true;
     builtinLastSeriesDeleted = obj.builtinLastSeriesDeleted === true;
+    builtinTopWeekSeeded = obj.builtinTopWeekSeeded === true;
+    builtinTopWeekDeleted = obj.builtinTopWeekDeleted === true;
   }
 
-  const hasBuiltin = sections.some((s) => s.id === BUILTIN_LAST_SERIES_ID);
-  if (!hasBuiltin && !builtinLastSeriesDeleted && !builtinLastSeriesSeeded) {
+  let changed = false;
+  const hasLastSeries = sections.some((s) => s.id === BUILTIN_LAST_SERIES_ID);
+  if (!hasLastSeries && !builtinLastSeriesDeleted && !builtinLastSeriesSeeded) {
     sections = sortSections([createBuiltinLastSeriesSection(), ...sections]);
     builtinLastSeriesSeeded = true;
+    changed = true;
+  } else if (hasLastSeries && !builtinLastSeriesSeeded) {
+    builtinLastSeriesSeeded = true;
+  }
+
+  const hasTopWeek = sections.some((s) => s.id === BUILTIN_TOP_WEEK_ID);
+  if (!hasTopWeek && !builtinTopWeekDeleted && !builtinTopWeekSeeded) {
+    sections = sortSections([...sections, createBuiltinTopWeekSection()]);
+    builtinTopWeekSeeded = true;
+    changed = true;
+  } else if (hasTopWeek && !builtinTopWeekSeeded) {
+    builtinTopWeekSeeded = true;
+  }
+
+  if (changed) {
     writeModuleSnapshot(SNAPSHOT_KEY, {
       sections,
       builtinLastSeriesSeeded,
       builtinLastSeriesDeleted,
+      builtinTopWeekSeeded,
+      builtinTopWeekDeleted,
     });
-  } else if (hasBuiltin && !builtinLastSeriesSeeded) {
-    builtinLastSeriesSeeded = true;
   }
 
   return {
     sections,
     builtinLastSeriesSeeded,
     builtinLastSeriesDeleted,
+    builtinTopWeekSeeded,
+    builtinTopWeekDeleted,
   };
 }
 
@@ -351,6 +436,10 @@ function persistSnapshot(): void {
 
 export function isBuiltinLastSeriesDeleted(): boolean {
   return snapshotState.builtinLastSeriesDeleted === true;
+}
+
+export function isBuiltinTopWeekDeleted(): boolean {
+  return snapshotState.builtinTopWeekDeleted === true;
 }
 
 export function listHomeSections(includeDisabled = true): HomeCustomSection[] {
@@ -381,6 +470,23 @@ export function restoreBuiltinLastSeriesSection(): { section: HomeCustomSection 
   return { section: snapshotState.sections.find((s) => s.id === BUILTIN_LAST_SERIES_ID) ?? builtin };
 }
 
+export function restoreBuiltinTopWeekSection(): { section: HomeCustomSection } {
+  const builtin = createBuiltinTopWeekSection();
+  const idx = snapshotState.sections.findIndex((s) => s.id === BUILTIN_TOP_WEEK_ID);
+  if (idx >= 0) {
+    snapshotState.sections[idx] = {
+      ...builtin,
+      createdAt: snapshotState.sections[idx].createdAt,
+    };
+  } else {
+    snapshotState.sections = sortSections([...snapshotState.sections.slice(0, MAX_HOME_SECTIONS - 1), builtin]);
+  }
+  snapshotState.builtinTopWeekSeeded = true;
+  snapshotState.builtinTopWeekDeleted = false;
+  persistSnapshot();
+  return { section: snapshotState.sections.find((s) => s.id === BUILTIN_TOP_WEEK_ID) ?? builtin };
+}
+
 export function upsertHomeSection(
   payload: unknown
 ): { ok: true; section: HomeCustomSection } | { ok: false; error: string } {
@@ -397,10 +503,15 @@ export function upsertHomeSection(
   const existingIdx = rawId ? snapshotState.sections.findIndex((s) => s.id === rawId) : -1;
   const existing = existingIdx >= 0 ? snapshotState.sections[existingIdx] : null;
 
+  const nextId = existing ? existing.id : rawId || `hs_${crypto.randomUUID().slice(0, 8)}`;
   const sourceMode: HomeSectionSourceMode =
-    r.sourceMode === 'api' || r.sourceMode === 'manual'
-      ? r.sourceMode
-      : existing?.sourceMode ?? 'manual';
+    nextId === BUILTIN_TOP_WEEK_ID
+      ? 'top_week'
+      : r.sourceMode === 'api' || r.sourceMode === 'manual'
+        ? r.sourceMode
+        : existing?.sourceMode === 'api' || existing?.sourceMode === 'manual'
+          ? existing.sourceMode
+          : 'manual';
 
   const apiCheck = sanitizeHomeSectionApiConfig(
     r.apiConfig ?? existing?.apiConfig,
@@ -456,8 +567,17 @@ export function upsertHomeSection(
       ? existing.order
       : maxOrder + 10;
 
-  const nextId = existing ? existing.id : rawId || `hs_${crypto.randomUUID().slice(0, 8)}`;
-  const isBuiltin = existing?.isBuiltin === true || nextId === BUILTIN_LAST_SERIES_ID;
+  const isBuiltin =
+    existing?.isBuiltin === true ||
+    nextId === BUILTIN_LAST_SERIES_ID ||
+    nextId === BUILTIN_TOP_WEEK_ID;
+
+  const excludedItems =
+    sourceMode === 'top_week'
+      ? r.excludedItems !== undefined
+        ? sanitizeExcludedItems(r.excludedItems)
+        : existing?.excludedItems ?? []
+      : undefined;
 
   const section: HomeCustomSection = {
     id: nextId,
@@ -472,8 +592,9 @@ export function upsertHomeSection(
     enabled: r.enabled !== false,
     order,
     sourceMode,
-    apiConfig: apiCheck.apiConfig,
+    ...(sourceMode !== 'top_week' ? { apiConfig: apiCheck.apiConfig } : {}),
     items: sourceMode === 'manual' ? items : existing?.items ?? items,
+    ...(excludedItems ? { excludedItems } : {}),
     ...(isBuiltin ? { isBuiltin: true } : {}),
     createdAt: existing ? existing.createdAt : now,
     updatedAt: now,
@@ -487,6 +608,10 @@ export function upsertHomeSection(
   if (nextId === BUILTIN_LAST_SERIES_ID) {
     snapshotState.builtinLastSeriesSeeded = true;
     snapshotState.builtinLastSeriesDeleted = false;
+  }
+  if (nextId === BUILTIN_TOP_WEEK_ID) {
+    snapshotState.builtinTopWeekSeeded = true;
+    snapshotState.builtinTopWeekDeleted = false;
   }
   snapshotState.sections = sortSections(snapshotState.sections);
   persistSnapshot();
@@ -502,6 +627,10 @@ export function deleteHomeSection(id: string): boolean {
   if (cleanId === BUILTIN_LAST_SERIES_ID) {
     snapshotState.builtinLastSeriesSeeded = true;
     snapshotState.builtinLastSeriesDeleted = true;
+  }
+  if (cleanId === BUILTIN_TOP_WEEK_ID) {
+    snapshotState.builtinTopWeekSeeded = true;
+    snapshotState.builtinTopWeekDeleted = true;
   }
   persistSnapshot();
   return true;

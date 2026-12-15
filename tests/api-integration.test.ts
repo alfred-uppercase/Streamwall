@@ -4617,3 +4617,431 @@ test('Top de la semaine (/api/home week) ranks by total plays across guests and 
   }
 });
 
+test('Admin Top de la semaine section supports hiding popular titles (auto-promotion), custom title/description, visibility toggle, and restore', async () => {
+  const adminRes = await fetch(`${baseUrl}/api/auth/demo-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'admin' }),
+  });
+  const adminAuth = (await adminRes.json()) as { token: string };
+
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${adminAuth.token}`,
+  };
+
+  // Seed a highly played title so it definitely ranks in Top 10
+  const promoFilmId = String(920000 + (Date.now() % 70000));
+  const promoTitle = `Film Tres Populaire ${promoFilmId}`;
+  const browserHeaders = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
+  };
+  for (let i = 0; i < 6; i++) {
+    await fetch(`${baseUrl}/api/analytics/play`, {
+      method: 'POST',
+      headers: browserHeaders,
+      body: JSON.stringify({
+        itemType: 'film',
+        itemId: promoFilmId,
+        title: promoTitle,
+        poster: 'https://image.tmdb.org/t/p/w500/example.jpg',
+      }),
+    });
+  }
+
+  try {
+    // 1. Admin list includes builtin_top_week + live topWeekPreview
+    const listRes = await fetch(`${baseUrl}/api/admin/home-sections`, {
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    });
+    assert.equal(listRes.status, 200);
+    const listJson = (await listRes.json()) as {
+      sections: Array<{ id: string; sourceMode: string; title: string; excludedItems?: unknown[] }>;
+      topWeekPreview?: Array<{ item: { id: string; item_type: string; titre: string; poster: string | null }; plays: number }>;
+    };
+    const builtinTop = listJson.sections.find((s) => s.id === 'builtin_top_week');
+    assert.ok(builtinTop, 'Expected builtin_top_week to exist in admin home sections');
+    assert.equal(builtinTop.sourceMode, 'top_week');
+    assert.ok(
+      listJson.topWeekPreview?.some((e) => e.item.id === promoFilmId),
+      'Expected highly played film in topWeekPreview'
+    );
+
+    // 2. Hide promoFilmId from Top 10 and customize title & description
+    const updateRes = await fetch(`${baseUrl}/api/admin/home-sections/builtin_top_week`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        title: 'Top 10 Tendances',
+        description: 'Classement personnalisé cette semaine',
+        viewAllLabel: 'Voir le catalogue',
+        viewAllPath: '/catalogue',
+        enabled: true,
+        order: 40,
+        sourceMode: 'top_week',
+        excludedItems: [
+          {
+            item_type: 'film',
+            id: promoFilmId,
+            titre: promoTitle,
+            poster: 'https://image.tmdb.org/t/p/w500/example.jpg',
+          },
+        ],
+      }),
+    });
+    assert.equal(updateRes.status, 200);
+    const updateJson = (await updateRes.json()) as {
+      topWeekPreview?: Array<{ item: { id: string } }>;
+    };
+    assert.equal(
+      updateJson.topWeekPreview?.some((e) => e.item.id === promoFilmId),
+      false,
+      'Hidden film must no longer appear in topWeekPreview'
+    );
+
+    // Public /api/home reflects hidden item, keeps 10 entries, exposes custom title/description, and strips excludedItems
+    const homeAfterHideRes = await fetch(`${baseUrl}/api/home`);
+    assert.equal(homeAfterHideRes.status, 200);
+    const homeAfterHide = (await homeAfterHideRes.json()) as {
+      week: Array<{ item: { id: string } }>;
+      topWeekSection?: {
+        title: string;
+        description: string;
+        viewAllLabel?: string;
+        viewAllPath?: string;
+        enabled: boolean;
+        order: number;
+        excludedItems?: unknown;
+      } | null;
+    };
+    assert.equal(homeAfterHide.week.length, 10);
+    assert.equal(
+      homeAfterHide.week.some((e) => e.item.id === promoFilmId),
+      false,
+      'Hidden film must be excluded from public /api/home week'
+    );
+    assert.equal(homeAfterHide.topWeekSection?.title, 'Top 10 Tendances');
+    assert.equal(homeAfterHide.topWeekSection?.description, 'Classement personnalisé cette semaine');
+    assert.equal(homeAfterHide.topWeekSection?.order, 40);
+    assert.equal(homeAfterHide.topWeekSection?.excludedItems, undefined);
+
+    // 3. Toggle visibility off -> /api/home returns empty week and topWeekSection.enabled === false
+    const disableRes = await fetch(`${baseUrl}/api/admin/home-sections/builtin_top_week`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        title: 'Top 10 Tendances',
+        description: 'Classement personnalisé cette semaine',
+        enabled: false,
+        order: 40,
+        sourceMode: 'top_week',
+        excludedItems: [],
+      }),
+    });
+    assert.equal(disableRes.status, 200);
+
+    const homeDisabledRes = await fetch(`${baseUrl}/api/home`);
+    const homeDisabled = (await homeDisabledRes.json()) as {
+      week: unknown[];
+      topWeekSection?: { enabled: boolean } | null;
+    };
+    assert.equal(homeDisabled.topWeekSection?.enabled, false);
+    assert.equal(homeDisabled.week.length, 0);
+
+    // 4. Delete builtin_top_week then restore via restore-builtin
+    const delRes = await fetch(`${baseUrl}/api/admin/home-sections/builtin_top_week`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    });
+    assert.equal(delRes.status, 200);
+    const delJson = (await delRes.json()) as { builtinTopWeekDeleted?: boolean };
+    assert.equal(delJson.builtinTopWeekDeleted, true);
+
+    const restoreRes = await fetch(`${baseUrl}/api/admin/home-sections/restore-builtin`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ target: 'top_week' }),
+    });
+    assert.equal(restoreRes.status, 200);
+    const restoreJson = (await restoreRes.json()) as {
+      builtinTopWeekDeleted?: boolean;
+      section: { id: string; enabled: boolean; title: string };
+    };
+    assert.equal(restoreJson.builtinTopWeekDeleted, false);
+    assert.equal(restoreJson.section.id, 'builtin_top_week');
+    assert.equal(restoreJson.section.enabled, true);
+  } finally {
+    await fetch(`${baseUrl}/api/admin/home-sections/restore-builtin`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ target: 'top_week' }),
+    });
+  }
+});
+
+test('Detail API parses providerDownloads for films & series episodes (direct links, unsafe URL filtering)', async () => {
+  const realFetch = globalThis.fetch;
+  const adminLogin = await realFetch(`${baseUrl}/api/auth/demo-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'admin' }),
+  });
+  const adminAuth = (await adminLogin.json()) as { token: string };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (target.startsWith('https://core-api.example.com/provider_details.php')) {
+      const parsed = new URL(target);
+      const id = parsed.searchParams.get('id');
+      const type = parsed.searchParams.get('type');
+
+      if (type === 'film' && id === '9524') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            item: {
+              id: 9524,
+              titre: 'Film Providers Test',
+              description: 'Test film',
+              qualite: 'HD',
+              langue: 'VFQ',
+              type: 'film',
+              visible: 1,
+            },
+            cast: [],
+            related: [],
+            players: [
+              {
+                lang: 'default, vfq',
+                provider: 'uqload',
+                link: 'https://uqload.vc/d/7x2j5qtzk9ar.html',
+              },
+              {
+                lang: 'default, vfq',
+                provider: 'playmogo',
+                link: 'https://playmogo.com/d/cdudth6sz4fx',
+              },
+              {
+                lang: 'vf',
+                provider: 'badprovider',
+                link: 'javascript:alert(1)',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (type === 'serie' && id === '9781') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            item: {
+              id: 9781,
+              titre: 'Toronto: Section Criminelle',
+              description: '',
+              qualite: 'HD',
+              langue: 'VOSTFR',
+              type: 'serie',
+              visible: 1,
+            },
+            cast: [],
+            related: [],
+            episodes: [
+              {
+                saison: 4,
+                episode: 1,
+                episode_id: 5622116,
+                titre: 'Épisode 1',
+                url: '/serie//4/1',
+                players: [
+                  {
+                    lang: 'vostfr',
+                    provider: 'uqload',
+                    link: 'https://uqload.vc/d/mrl6z0qbuvul.html',
+                  },
+                ],
+              },
+              {
+                saison: 4,
+                episode: 2,
+                episode_id: 5622118,
+                titre: 'Épisode 2',
+                url: '/serie//4/2',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const saveRes = await realFetch(`${baseUrl}/api/admin/settings/core-apis`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        catalogueApiUrl: '/api/korotoko.php',
+        sliderApiUrl: '/api/api_slider.php',
+        detailApiUrl: 'https://core-api.example.com/provider_details.php',
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+
+    // Guest requests film detail -> gets direct providerDownloads (unsafe javascript: link filtered out)
+    const filmRes = await realFetch(`${baseUrl}/api/details/film/9524`);
+    assert.equal(filmRes.status, 200);
+    const filmJson = (await filmRes.json()) as {
+      providerDownloads?: Array<{ provider: string; lang?: string; link: string }>;
+    };
+    assert.equal(filmJson.providerDownloads?.length, 2);
+    assert.deepEqual(filmJson.providerDownloads?.[0], {
+      provider: 'uqload',
+      lang: 'default, vfq',
+      link: 'https://uqload.vc/d/7x2j5qtzk9ar.html',
+    });
+    assert.deepEqual(filmJson.providerDownloads?.[1], {
+      provider: 'playmogo',
+      lang: 'default, vfq',
+      link: 'https://playmogo.com/d/cdudth6sz4fx',
+    });
+
+    // Guest requests series detail -> episode 1 preserves episodeId + providerDownloads, episode 2 has none
+    const serieRes = await realFetch(`${baseUrl}/api/details/serie/9781`);
+    assert.equal(serieRes.status, 200);
+    const serieJson = (await serieRes.json()) as {
+      episodes: Array<{
+        saison: number;
+        episode: number;
+        episodeId?: number | null;
+        providerDownloads?: Array<{ provider: string; lang?: string; link: string }>;
+      }>;
+    };
+    const ep1 = serieJson.episodes.find((e) => e.saison === 4 && e.episode === 1);
+    const ep2 = serieJson.episodes.find((e) => e.saison === 4 && e.episode === 2);
+    assert.ok(ep1);
+    assert.equal(ep1.episodeId, 5622116);
+    assert.deepEqual(ep1.providerDownloads, [
+      {
+        provider: 'uqload',
+        lang: 'vostfr',
+        link: 'https://uqload.vc/d/mrl6z0qbuvul.html',
+      },
+    ]);
+    assert.ok(ep2);
+    assert.equal(ep2.episodeId, 5622118);
+    assert.equal(ep2.providerDownloads?.length ?? 0, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    await realFetch(`${baseUrl}/api/admin/settings/core-apis`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        catalogueApiUrl: '/api/korotoko.php',
+        sliderApiUrl: '/api/api_slider.php',
+        detailApiUrl: '/details_api.php',
+      }),
+    });
+  }
+});
+
+test('Admin downloadSmartlink config validates URLs and enforces audience targeting', async () => {
+  const { createDefaultAdsConfig, updateAdsConfig } = await import('../src/server/adsStore.ts');
+  const [memberLogin, adminLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+  ]);
+  const memberAuth = (await memberLogin.json()) as { token: string };
+  const adminAuth = (await adminLogin.json()) as { token: string };
+
+  try {
+    // Reject local/loopback downloadSmartlink URL
+    const badRes = await fetch(`${baseUrl}/api/admin/ads`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        downloadSmartlink: {
+          enabled: true,
+          url: 'http://127.0.0.1/internal',
+        },
+      }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // Save valid downloadSmartlink for guests_and_free
+    const okRes = await fetch(`${baseUrl}/api/admin/ads`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        downloadSmartlink: {
+          enabled: true,
+          url: 'https://dl-ads.example.com/smart',
+          audience: 'guests_and_free',
+          triggerMode: 'per_item',
+          cooldownMinutes: 20,
+          noticeMessage: 'Pub avant Providers Download',
+        },
+      }),
+    });
+    assert.equal(okRes.status, 200);
+
+    // Guest receives downloadSmartlink
+    const guestAds = (await (await fetch(`${baseUrl}/api/ads/config`)).json()) as {
+      downloadSmartlink: { enabled: boolean; url: string; noticeMessage: string } | null;
+    };
+    assert.equal(guestAds.downloadSmartlink?.enabled, true);
+    assert.equal(guestAds.downloadSmartlink?.url, 'https://dl-ads.example.com/smart');
+    assert.equal(guestAds.downloadSmartlink?.noticeMessage, 'Pub avant Providers Download');
+
+    // Free member receives downloadSmartlink
+    const memberAds = (await (
+      await fetch(`${baseUrl}/api/ads/config`, {
+        headers: { Authorization: `Bearer ${memberAuth.token}` },
+      })
+    ).json()) as {
+      downloadSmartlink: { url: string } | null;
+    };
+    assert.equal(memberAds.downloadSmartlink?.url, 'https://dl-ads.example.com/smart');
+
+    // Admin does NOT receive downloadSmartlink
+    const adminAds = (await (
+      await fetch(`${baseUrl}/api/ads/config`, {
+        headers: { Authorization: `Bearer ${adminAuth.token}` },
+      })
+    ).json()) as {
+      downloadSmartlink: { url: string } | null;
+    };
+    assert.equal(adminAds.downloadSmartlink, null);
+  } finally {
+    updateAdsConfig(createDefaultAdsConfig());
+  }
+});
+
+
+

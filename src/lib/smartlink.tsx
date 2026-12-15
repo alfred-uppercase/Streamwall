@@ -8,14 +8,28 @@ import { api, useAuth } from './client';
 const SMARTLINK_SESSION_KEY = 'tapenaka_smartlink_session_v1';
 const SMARTLINK_STORAGE_KEY = 'tapenaka_smartlink_unlocks_v1';
 
+type SmartlinkKind = 'video' | 'download';
+
+function getSmartlinkStorageKeys(kind: SmartlinkKind) {
+  return kind === 'download'
+    ? {
+        sessionKey: 'tapenaka_dl_smartlink_session_v1',
+        storageKey: 'tapenaka_dl_smartlink_unlocks_v1',
+      }
+    : {
+        sessionKey: SMARTLINK_SESSION_KEY,
+        storageKey: SMARTLINK_STORAGE_KEY,
+      };
+}
+
 interface StoredSmartlinkUnlocks {
   lastGlobalMs?: number;
   items?: Record<string, number>;
 }
 
-function readLocalUnlocks(): StoredSmartlinkUnlocks {
+function readLocalUnlocks(storageKey: string): StoredSmartlinkUnlocks {
   try {
-    const raw = localStorage.getItem(SMARTLINK_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === 'object' ? (parsed as StoredSmartlinkUnlocks) : {};
@@ -24,40 +38,51 @@ function readLocalUnlocks(): StoredSmartlinkUnlocks {
   }
 }
 
-function isSmartlinkUnlocked(cfg: SmartlinkConfig | null, itemKey: string): boolean {
+function isSmartlinkUnlocked(
+  cfg: SmartlinkConfig | null,
+  itemKey: string,
+  kind: SmartlinkKind = 'video'
+): boolean {
   if (!cfg || !cfg.enabled || !cfg.url.trim()) return true;
+  const { sessionKey, storageKey } = getSmartlinkStorageKeys(kind);
 
   if (cfg.triggerMode === 'per_session') {
     try {
-      return sessionStorage.getItem(SMARTLINK_SESSION_KEY) === '1';
+      return sessionStorage.getItem(sessionKey) === '1';
     } catch {
       return false;
     }
   }
 
-  const stored = readLocalUnlocks();
+  const stored = readLocalUnlocks(storageKey);
   if (cfg.triggerMode === 'cooldown_minutes') {
     const lastMs = stored.lastGlobalMs ?? 0;
     const ttlMs = Math.max(1, cfg.cooldownMinutes || 15) * 60_000;
     return Boolean(lastMs && Date.now() - lastMs < ttlMs);
   }
 
-  // Default: 'per_item' (valid for this video for 30 minutes)
+  // Default: 'per_item' (valid for this item for 30 minutes)
   const itemMs = stored.items?.[itemKey] ?? 0;
   return Boolean(itemMs && Date.now() - itemMs < 30 * 60_000);
 }
 
-function persistSmartlinkUnlock(cfg: SmartlinkConfig, itemKey: string): void {
+function persistSmartlinkUnlock(
+  cfg: SmartlinkConfig,
+  itemKey: string,
+  kind: SmartlinkKind = 'video'
+): void {
+  const { sessionKey, storageKey } = getSmartlinkStorageKeys(kind);
+
   if (cfg.triggerMode === 'per_session') {
     try {
-      sessionStorage.setItem(SMARTLINK_SESSION_KEY, '1');
+      sessionStorage.setItem(sessionKey, '1');
     } catch {
       // Ignore storage restriction
     }
     return;
   }
 
-  const stored = readLocalUnlocks();
+  const stored = readLocalUnlocks(storageKey);
   const now = Date.now();
   const nextItems: Record<string, number> = { ...(stored.items ?? {}) };
   for (const [k, ts] of Object.entries(nextItems)) {
@@ -67,7 +92,7 @@ function persistSmartlinkUnlock(cfg: SmartlinkConfig, itemKey: string): void {
 
   try {
     localStorage.setItem(
-      SMARTLINK_STORAGE_KEY,
+      storageKey,
       JSON.stringify({
         lastGlobalMs: now,
         items: nextItems,
@@ -117,7 +142,7 @@ function openAdTabWithoutLeavingPage(url: string): void {
 
 export type SmartlinkStep = '1/2' | '2/2' | null;
 
-export function useSmartlinkGate(itemKey: string) {
+export function useSmartlinkGate(itemKey: string, kind: SmartlinkKind = 'video') {
   const { pathname } = useLocation();
   const { user, loading: authLoading, isMember, isPro, isAdmin } = useAuth();
 
@@ -138,17 +163,18 @@ export function useSmartlinkGate(itemKey: string) {
   const blockedRoute =
     data?.excludeAdminRoutes !== false &&
     (pathname.startsWith('/admin') || pathname.startsWith('/setup'));
-  const smartlink = !blockedRoute ? data?.smartlink ?? null : null;
+  const rawConfig = kind === 'download' ? data?.downloadSmartlink : data?.smartlink;
+  const smartlink = !blockedRoute ? rawConfig ?? null : null;
 
   const [unlocked, setUnlocked] = useState<boolean>(() =>
-    isSmartlinkUnlocked(smartlink, itemKey)
+    isSmartlinkUnlocked(smartlink, itemKey, kind)
   );
   const [armedNotice, setArmedNotice] = useState(false);
 
   useEffect(() => {
-    setUnlocked(isSmartlinkUnlocked(smartlink, itemKey));
+    setUnlocked(isSmartlinkUnlocked(smartlink, itemKey, kind));
     setArmedNotice(false);
-  }, [smartlink, itemKey]);
+  }, [smartlink, itemKey, kind]);
 
   const handleWatchAttempt = useCallback(
     (onUnlockedPlay: () => void) => {
@@ -157,7 +183,7 @@ export function useSmartlinkGate(itemKey: string) {
         return;
       }
 
-      if (unlocked || isSmartlinkUnlocked(smartlink, itemKey)) {
+      if (unlocked || isSmartlinkUnlocked(smartlink, itemKey, kind)) {
         setUnlocked(true);
         setArmedNotice(false);
         onUnlockedPlay();
@@ -166,11 +192,11 @@ export function useSmartlinkGate(itemKey: string) {
 
       // First click: open Smartlink tab in a new tab while keeping the user on the streaming page
       openAdTabWithoutLeavingPage(smartlink.url);
-      persistSmartlinkUnlock(smartlink, itemKey);
+      persistSmartlinkUnlock(smartlink, itemKey, kind);
       setUnlocked(true);
       setArmedNotice(true);
     },
-    [smartlink, unlocked, itemKey]
+    [smartlink, unlocked, itemKey, kind]
   );
 
   const smartlinkActive = Boolean(smartlink && smartlink.enabled && smartlink.url.trim());
@@ -192,6 +218,10 @@ export function useSmartlinkGate(itemKey: string) {
   };
 }
 
+export function useDownloadSmartlinkGate(itemKey: string) {
+  return useSmartlinkGate(itemKey, 'download');
+}
+
 export function SmartlinkButtonCounter({
   step,
 }: {
@@ -207,10 +237,12 @@ export function SmartlinkInlineNotice({
   smartlink,
   unlocked,
   armedNotice,
+  actionLabel = 'lancer la lecture',
 }: {
   smartlink: SmartlinkConfig | null;
   unlocked: boolean;
   armedNotice: boolean;
+  actionLabel?: string;
 }) {
   if (!smartlink || !smartlink.enabled || !smartlink.url.trim()) return null;
 
@@ -220,7 +252,7 @@ export function SmartlinkInlineNotice({
         <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
         <span>
           Onglet ouvert — cliquez une deuxième fois sur le bouton{' '}
-          <strong className="font-semibold text-white">2/2</strong> pour lancer la lecture.
+          <strong className="font-semibold text-white">2/2</strong> pour {actionLabel}.
         </span>
       </p>
     );

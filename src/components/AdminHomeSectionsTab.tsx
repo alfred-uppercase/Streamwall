@@ -29,6 +29,8 @@ import type {
   HomeSectionApiTestResult,
   HomeSectionSourceMode,
   Item,
+  RankingEntry,
+  TopWeekExcludedItem,
 } from '../shared/types';
 import { api } from '../lib/client';
 import { useSiteConfig } from '../lib/siteConfig';
@@ -68,6 +70,7 @@ interface SectionDraft {
   sourceMode: HomeSectionSourceMode;
   apiConfig: HomeSectionApiConfig;
   items: Item[];
+  excludedItems: TopWeekExcludedItem[];
   isBuiltin?: boolean;
 }
 
@@ -83,10 +86,17 @@ function makeEmptySectionDraft(nextOrder = 60): SectionDraft {
     sourceMode: 'manual',
     apiConfig: makeDefaultApiConfig(),
     items: [],
+    excludedItems: [],
   };
 }
 
 function sectionToDraft(section: HomeCustomSection): SectionDraft {
+  const mode: HomeSectionSourceMode =
+    section.sourceMode === 'top_week'
+      ? 'top_week'
+      : section.sourceMode === 'api'
+        ? 'api'
+        : 'manual';
   return {
     id: section.id,
     title: section.title,
@@ -95,9 +105,10 @@ function sectionToDraft(section: HomeCustomSection): SectionDraft {
     viewAllPath: section.viewAllPath ?? '',
     enabled: section.enabled,
     order: section.order,
-    sourceMode: section.sourceMode === 'api' ? 'api' : 'manual',
+    sourceMode: mode,
     apiConfig: makeDefaultApiConfig(section.apiConfig),
     items: section.items.slice(0, MAX_ITEMS),
+    excludedItems: section.excludedItems ? [...section.excludedItems] : [],
     isBuiltin: section.isBuiltin,
   };
 }
@@ -144,6 +155,8 @@ export function AdminHomeSectionsTab() {
   const sections = sectionsQuery.data?.sections ?? [];
   const maxItems = sectionsQuery.data?.maxItems ?? MAX_ITEMS;
   const builtinDeleted = Boolean(sectionsQuery.data?.builtinLastSeriesDeleted);
+  const builtinTopWeekDeleted = Boolean(sectionsQuery.data?.builtinTopWeekDeleted);
+  const topWeekPreview: RankingEntry[] = sectionsQuery.data?.topWeekPreview ?? [];
 
   const [draft, setDraft] = useState<SectionDraft>(() => makeEmptySectionDraft(60));
   const [apiTestResult, setApiTestResult] = useState<HomeSectionApiTestResult | null>(null);
@@ -210,6 +223,7 @@ export function AdminHomeSectionsTab() {
         order: draft.order,
         sourceMode: draft.sourceMode,
         ...(draft.sourceMode === 'api' ? { apiConfig: draft.apiConfig } : {}),
+        ...(draft.sourceMode === 'top_week' ? { excludedItems: draft.excludedItems } : {}),
         items: draft.sourceMode === 'manual' ? draft.items : [],
       }),
     onSuccess: (res) => {
@@ -222,6 +236,34 @@ export function AdminHomeSectionsTab() {
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Enregistrement impossible');
+    },
+  });
+
+  const saveTopWeekExclusionsMutation = useMutation({
+    mutationFn: (payload: { nextExcluded: TopWeekExcludedItem[]; successMessage: string }) => {
+      const cleanTitle = draft.title.trim();
+      return api.adminSaveHomeSection({
+        id: draft.id || 'builtin_top_week',
+        title: cleanTitle.length >= 2 ? cleanTitle : 'Top de la semaine',
+        description: draft.description.trim(),
+        viewAllLabel: draft.viewAllLabel.trim(),
+        viewAllPath: draft.viewAllPath.trim(),
+        enabled: draft.enabled,
+        order: draft.order,
+        sourceMode: 'top_week',
+        items: [],
+        excludedItems: payload.nextExcluded,
+      });
+    },
+    onSuccess: (res, vars) => {
+      setDraft(sectionToDraft(res.section));
+      void queryClient.invalidateQueries({ queryKey: ['admin-home-sections'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['home'] });
+      toast.success(vars.successMessage);
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Mise à jour impossible');
     },
   });
 
@@ -241,14 +283,15 @@ export function AdminHomeSectionsTab() {
   });
 
   const restoreBuiltinMutation = useMutation({
-    mutationFn: () => api.adminRestoreBuiltinHomeSection(),
+    mutationFn: (target: 'last_series' | 'top_week') =>
+      api.adminRestoreBuiltinHomeSection(target),
     onSuccess: (res) => {
       setDraft(sectionToDraft(res.section));
       setApiTestResult(null);
       void queryClient.invalidateQueries({ queryKey: ['admin-home-sections'] });
       void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['home'] });
-      toast.success('Section « Dernières séries » restaurée');
+      toast.success(`Section « ${res.section.title} » restaurée`);
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Restauration impossible');
@@ -397,34 +440,6 @@ export function AdminHomeSectionsTab() {
       {/* Left Column: Existing Home Sections */}
       <aside className="lg:col-span-4 space-y-4">
         <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h2 className="font-display text-sm font-semibold text-foreground">
-                Top de la semaine (Top 10)
-              </h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                Afficher ou cacher le nombre de vues (plays) sous chaque affiche du Top 10.
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={showTopWeekPlays}
-              disabled={toggleTopWeekPlaysMutation.isPending}
-              onClick={() => toggleTopWeekPlaysMutation.mutate(!showTopWeekPlays)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
-                showTopWeekPlays
-                  ? 'border-primary/60 bg-primary/15 text-primary hover:bg-primary/25'
-                  : 'border-border bg-background text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {showTopWeekPlays ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
-              <span>{showTopWeekPlays ? 'Affiché' : 'Masqué'}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-semibold text-foreground">
               Sections Accueil ({sections.length})
@@ -440,22 +455,39 @@ export function AdminHomeSectionsTab() {
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Gérez chaque section de l’accueil (y compris <strong className="font-semibold text-foreground">Dernières séries</strong>) en mode{' '}
-            <strong className="font-semibold text-foreground">Sélection manuelle</strong> ou{' '}
-            <strong className="font-semibold text-foreground">API dynamique</strong> (jusqu’à{' '}
-            <span className="tabular-nums font-medium text-foreground">{maxItems}</span> titres).
+            Gérez chaque section de l’accueil (y compris{' '}
+            <strong className="font-semibold text-foreground">Dernières séries</strong> et{' '}
+            <strong className="font-semibold text-foreground">Top de la semaine</strong>) en mode{' '}
+            <strong className="font-semibold text-foreground">Sélection manuelle</strong>,{' '}
+            <strong className="font-semibold text-foreground">API dynamique</strong> ou{' '}
+            <strong className="font-semibold text-foreground">Top 10 auto</strong>.
           </p>
 
-          {builtinDeleted && (
-            <button
-              type="button"
-              disabled={restoreBuiltinMutation.isPending}
-              onClick={() => restoreBuiltinMutation.mutate()}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
-            >
-              <RotateCcw className="size-3.5 text-primary" />
-              <span>Restaurer « Dernières séries »</span>
-            </button>
+          {(builtinDeleted || builtinTopWeekDeleted) && (
+            <div className="space-y-2">
+              {builtinDeleted && (
+                <button
+                  type="button"
+                  disabled={restoreBuiltinMutation.isPending}
+                  onClick={() => restoreBuiltinMutation.mutate('last_series')}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                >
+                  <RotateCcw className="size-3.5 text-primary" />
+                  <span>Restaurer « Dernières séries »</span>
+                </button>
+              )}
+              {builtinTopWeekDeleted && (
+                <button
+                  type="button"
+                  disabled={restoreBuiltinMutation.isPending}
+                  onClick={() => restoreBuiltinMutation.mutate('top_week')}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                >
+                  <RotateCcw className="size-3.5 text-primary" />
+                  <span>Restaurer « Top de la semaine »</span>
+                </button>
+              )}
+            </div>
           )}
 
           {sections.length === 0 ? (
@@ -467,6 +499,8 @@ export function AdminHomeSectionsTab() {
               {sections.map((sec) => {
                 const isSelected = draft.id === sec.id;
                 const isApi = sec.sourceMode === 'api';
+                const isTopWeek = sec.sourceMode === 'top_week';
+                const hiddenCount = sec.excludedItems?.length ?? 0;
                 return (
                   <li key={sec.id}>
                     <button
@@ -497,12 +531,16 @@ export function AdminHomeSectionsTab() {
                       )}
                       <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
                         <span>
-                          {isApi ? 'API' : 'Manuel'} · Ordre #{sec.order}
+                          {isTopWeek ? 'Top 10 auto' : isApi ? 'API' : 'Manuel'} · Ordre #{sec.order}
                         </span>
                         <span>
-                          {isApi
-                            ? `Max ${sec.apiConfig?.maxItems ?? maxItems}`
-                            : `${sec.items.length} / ${maxItems} titres`}
+                          {isTopWeek
+                            ? hiddenCount > 0
+                              ? `${hiddenCount} masqué${hiddenCount > 1 ? 's' : ''}`
+                              : 'Auto · 10 titres'
+                            : isApi
+                              ? `Max ${sec.apiConfig?.maxItems ?? maxItems}`
+                              : `${sec.items.length} / ${maxItems} titres`}
                         </span>
                       </div>
                     </button>
@@ -514,7 +552,7 @@ export function AdminHomeSectionsTab() {
         </div>
       </aside>
 
-      {/* Right Column: Section Editor + Source Mode (Manual OR API) */}
+      {/* Right Column: Section Editor + Source Mode (Manual OR API OR Top 10) */}
       <section className="lg:col-span-8 space-y-5">
         <form
           onSubmit={(e) => {
@@ -539,9 +577,11 @@ export function AdminHomeSectionsTab() {
                   {draft.id ? `Éditer : ${draft.title || 'Section'}` : 'Nouvelle section d’accueil'}
                 </h2>
                 <p className="text-xs text-muted-foreground">
-                  {draft.sourceMode === 'api'
-                    ? 'Alimentée automatiquement depuis votre endpoint JSON.'
-                    : 'Affichée sur la page d’accueil dès qu’elle contient au moins 1 titre.'}
+                  {draft.sourceMode === 'top_week'
+                    ? 'Classement automatique des 10 titres les plus lancés cette semaine. Masquez un titre pour promouvoir le suivant.'
+                    : draft.sourceMode === 'api'
+                      ? 'Alimentée automatiquement depuis votre endpoint JSON.'
+                      : 'Affichée sur la page d’accueil dès qu’elle contient au moins 1 titre.'}
                 </p>
               </div>
             </div>
@@ -669,48 +709,261 @@ export function AdminHomeSectionsTab() {
             </div>
           </div>
 
-          {/* Source Mode Switcher */}
-          <div className="space-y-3 border-t border-border pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                  Source du contenu
-                </h3>
-                <p className="text-[11px] text-muted-foreground">
-                  Choisissez entre une sélection manuelle depuis le catalogue ou un endpoint API JSON.
-                </p>
-              </div>
-              <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-background p-1">
-                <button
-                  type="button"
-                  onClick={() => setDraft((d) => ({ ...d, sourceMode: 'manual' }))}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    draft.sourceMode === 'manual'
-                      ? 'bg-primary text-primary-foreground'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  <Database className="size-3.5" />
-                  <span>Sélection manuelle</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDraft((d) => ({ ...d, sourceMode: 'api' }))}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    draft.sourceMode === 'api'
-                      ? 'bg-primary text-primary-foreground'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  <Globe className="size-3.5" />
-                  <span>API dynamique</span>
-                </button>
+          {/* Source Mode Switcher (hidden for built-in Top de la semaine) */}
+          {draft.sourceMode !== 'top_week' && (
+            <div className="space-y-3 border-t border-border pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    Source du contenu
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Choisissez entre une sélection manuelle depuis le catalogue ou un endpoint API JSON.
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-background p-1">
+                  <button
+                    type="button"
+                    onClick={() => setDraft((d) => ({ ...d, sourceMode: 'manual' }))}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      draft.sourceMode === 'manual'
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Database className="size-3.5" />
+                    <span>Sélection manuelle</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraft((d) => ({ ...d, sourceMode: 'api' }))}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      draft.sourceMode === 'api'
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Globe className="size-3.5" />
+                    <span>API dynamique</span>
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
-          {/* MODE 1: API DYNAMIQUE */}
-          {draft.sourceMode === 'api' ? (
+          {/* MODE 0: TOP DE LA SEMAINE (TOP 10 AUTO + EXCLUSIONS) */}
+          {draft.sourceMode === 'top_week' ? (
+            <div className="space-y-5 border-t border-border pt-4">
+              {/* Toggle compteur de vues */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background p-3.5">
+                <div className="min-w-0">
+                  <h3 className="text-xs font-semibold text-foreground">
+                    Afficher le nombre de vues (plays) sur le Top 10
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Contrôle l’affichage du compteur de lectures sous chaque affiche du classement sur l’accueil.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showTopWeekPlays}
+                  disabled={toggleTopWeekPlaysMutation.isPending}
+                  onClick={() => toggleTopWeekPlaysMutation.mutate(!showTopWeekPlays)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                    showTopWeekPlays
+                      ? 'border-primary/60 bg-primary/15 text-primary hover:bg-primary/25'
+                      : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {showTopWeekPlays ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
+                  <span>{showTopWeekPlays ? 'Vues affichées' : 'Vues masquées'}</span>
+                </button>
+              </div>
+
+              {/* Aperçu en direct du Top 10 */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                      Aperçu du Top 10 actuel ({topWeekPreview.length} / 10)
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Cliquez sur « Masquer » pour retirer un titre populaire du Top 10 : le titre suivant prend automatiquement sa place.
+                    </p>
+                  </div>
+                </div>
+
+                {topWeekPreview.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
+                    Aucun titre éligible dans le Top 10 pour le moment.
+                  </div>
+                ) : (
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {topWeekPreview.map((entry, idx) => {
+                      const poster = sanitizePosterUrl(entry.item.poster);
+                      const isPending = saveTopWeekExclusionsMutation.isPending;
+                      return (
+                        <div
+                          key={`preview-${entry.item.item_type}:${entry.item.id}`}
+                          className="flex items-center gap-3 rounded-lg border border-border bg-background p-2.5"
+                        >
+                          <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/15 font-display text-xs font-bold text-primary tabular-nums">
+                            #{idx + 1}
+                          </span>
+                          <div className="relative h-12 w-8 shrink-0 overflow-hidden rounded border border-border bg-card">
+                            {poster ? (
+                              <img
+                                src={poster}
+                                alt={entry.item.titre}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <div className="grid h-full w-full place-items-center">
+                                <Film className="size-3.5 text-primary/60" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold text-foreground">
+                              {entry.item.titre}
+                            </p>
+                            <p className="mt-0.5 truncate text-[11px] text-muted-foreground tabular-nums">
+                              {getContentTypeLabel(entry.item.item_type)} ·{' '}
+                              {(Number(entry.plays) || 0).toLocaleString('fr-FR')}{' '}
+                              {(Number(entry.plays) || 0) > 1 ? 'plays' : 'play'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isPending}
+                            onClick={() => {
+                              const key = `${entry.item.item_type}:${entry.item.id}`;
+                              if (
+                                draft.excludedItems.some(
+                                  (ex) => `${ex.item_type}:${ex.id}` === key
+                                )
+                              ) {
+                                return;
+                              }
+                              const nextExcluded: TopWeekExcludedItem[] = [
+                                ...draft.excludedItems,
+                                {
+                                  item_type: entry.item.item_type,
+                                  id: entry.item.id,
+                                  titre: entry.item.titre,
+                                  poster: entry.item.poster ?? null,
+                                },
+                              ];
+                              saveTopWeekExclusionsMutation.mutate({
+                                nextExcluded,
+                                successMessage: `« ${entry.item.titre} » masqué du Top 10`,
+                              });
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                          >
+                            <EyeOff className="size-3.5" />
+                            <span>Masquer</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Liste des titres masqués du Top 10 */}
+              <div className="space-y-3 border-t border-border pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                      Titres masqués du Top 10 ({draft.excludedItems.length})
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Ces films ou séries sont exclus du classement Top 10 sur la page d’accueil.
+                    </p>
+                  </div>
+                  {draft.excludedItems.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={saveTopWeekExclusionsMutation.isPending}
+                      onClick={() =>
+                        saveTopWeekExclusionsMutation.mutate({
+                          nextExcluded: [],
+                          successMessage: 'Tous les titres ont été réaffichés dans le Top 10',
+                        })
+                      }
+                      className="text-xs font-medium text-muted-foreground hover:text-primary disabled:opacity-50"
+                    >
+                      Tout réafficher
+                    </button>
+                  )}
+                </div>
+
+                {draft.excludedItems.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                    Aucun titre masqué. Tous les titres les plus lancés peuvent apparaître dans le Top 10.
+                  </div>
+                ) : (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {draft.excludedItems.map((ex) => {
+                      const poster = sanitizePosterUrl(ex.poster);
+                      return (
+                        <div
+                          key={`excl-${ex.item_type}:${ex.id}`}
+                          className="flex items-center gap-3 rounded-lg border border-border bg-background/70 p-2.5"
+                        >
+                          <div className="relative h-10 w-7 shrink-0 overflow-hidden rounded border border-border bg-card">
+                            {poster ? (
+                              <img
+                                src={poster}
+                                alt={ex.titre}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover opacity-75"
+                              />
+                            ) : (
+                              <div className="grid h-full w-full place-items-center">
+                                <Film className="size-3.5 text-muted-foreground" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold text-foreground">
+                              {ex.titre}
+                            </p>
+                            <p className="text-[10px] text-muted-foreground">
+                              {getContentTypeLabel(ex.item_type)} · Masqué
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={saveTopWeekExclusionsMutation.isPending}
+                            onClick={() => {
+                              const key = `${ex.item_type}:${ex.id}`;
+                              const nextExcluded = draft.excludedItems.filter(
+                                (item) => `${item.item_type}:${item.id}` !== key
+                              );
+                              saveTopWeekExclusionsMutation.mutate({
+                                nextExcluded,
+                                successMessage: `« ${ex.titre} » réintégré au Top 10`,
+                              });
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/60 hover:text-primary disabled:opacity-50"
+                          >
+                            <RotateCcw className="size-3" />
+                            <span>Réafficher</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : draft.sourceMode === 'api' ? (
             <div className="space-y-4 border-t border-border pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground">

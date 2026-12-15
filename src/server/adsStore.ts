@@ -40,6 +40,20 @@ export const DEFAULT_SMARTLINK_CONFIG: SmartlinkConfig = {
   openInNewTab: true,
 };
 
+export const DEFAULT_DOWNLOAD_SMARTLINK_CONFIG: SmartlinkConfig = {
+  enabled: false,
+  url: '',
+  audience: 'guests_and_free',
+  triggerMode: 'per_item',
+  cooldownMinutes: 15,
+  noticeTitle: 'Téléchargement direct gratuit',
+  noticeMessage:
+    'Le 1er clic ouvre un onglet publicitaire pour soutenir le site. Cliquez une deuxième fois pour ouvrir le lien Providers Download.',
+  firstClickLabel: 'Continuer vers le lien',
+  secondClickLabel: 'Télécharger maintenant',
+  openInNewTab: true,
+};
+
 export function createDefaultAdsConfig(): AdsConfig {
   return {
     enabled: false,
@@ -50,6 +64,7 @@ export function createDefaultAdsConfig(): AdsConfig {
     bodyEnabled: false,
     bodyCode: '',
     smartlink: { ...DEFAULT_SMARTLINK_CONFIG },
+    downloadSmartlink: { ...DEFAULT_DOWNLOAD_SMARTLINK_CONFIG },
     updatedAt: new Date().toISOString(),
   };
 }
@@ -157,20 +172,38 @@ function normalizeTriggerMode(
   return fallback;
 }
 
-export function sanitizeAdsConfig(raw: unknown): AdsConfig {
-  const def = createDefaultAdsConfig();
-  if (!raw || typeof raw !== 'object') return def;
-  const obj = raw as Record<string, unknown>;
+function sanitizeSmartlinkSection(
+  rawSection: unknown,
+  fallback: SmartlinkConfig
+): SmartlinkConfig {
   const rawSmart =
-    obj.smartlink && typeof obj.smartlink === 'object'
-      ? (obj.smartlink as Record<string, unknown>)
+    rawSection && typeof rawSection === 'object'
+      ? (rawSection as Record<string, unknown>)
       : {};
-
   const urlCheck = validateSmartlinkUrl(rawSmart.url);
   const cooldownRaw = Number(rawSmart.cooldownMinutes);
   const cooldownMinutes = Number.isFinite(cooldownRaw)
     ? Math.min(1440, Math.max(1, Math.round(cooldownRaw)))
-    : DEFAULT_SMARTLINK_CONFIG.cooldownMinutes;
+    : fallback.cooldownMinutes;
+
+  return {
+    enabled: Boolean(rawSmart.enabled),
+    url: urlCheck.ok ? urlCheck.url : '',
+    audience: normalizeAudience(rawSmart.audience, fallback.audience),
+    triggerMode: normalizeTriggerMode(rawSmart.triggerMode, fallback.triggerMode),
+    cooldownMinutes,
+    noticeTitle: cleanShortText(rawSmart.noticeTitle, fallback.noticeTitle, 140),
+    noticeMessage: cleanShortText(rawSmart.noticeMessage, fallback.noticeMessage, 450),
+    firstClickLabel: cleanShortText(rawSmart.firstClickLabel, fallback.firstClickLabel, 80),
+    secondClickLabel: cleanShortText(rawSmart.secondClickLabel, fallback.secondClickLabel, 80),
+    openInNewTab: rawSmart.openInNewTab !== false,
+  };
+}
+
+export function sanitizeAdsConfig(raw: unknown): AdsConfig {
+  const def = createDefaultAdsConfig();
+  if (!raw || typeof raw !== 'object') return def;
+  const obj = raw as Record<string, unknown>;
 
   return {
     enabled: Boolean(obj.enabled),
@@ -180,30 +213,11 @@ export function sanitizeAdsConfig(raw: unknown): AdsConfig {
     headCode: cleanSnippet(obj.headCode),
     bodyEnabled: Boolean(obj.bodyEnabled),
     bodyCode: cleanSnippet(obj.bodyCode),
-    smartlink: {
-      enabled: Boolean(rawSmart.enabled),
-      url: urlCheck.ok ? urlCheck.url : '',
-      audience: normalizeAudience(rawSmart.audience, DEFAULT_SMARTLINK_CONFIG.audience),
-      triggerMode: normalizeTriggerMode(rawSmart.triggerMode, DEFAULT_SMARTLINK_CONFIG.triggerMode),
-      cooldownMinutes,
-      noticeTitle: cleanShortText(rawSmart.noticeTitle, DEFAULT_SMARTLINK_CONFIG.noticeTitle, 140),
-      noticeMessage: cleanShortText(
-        rawSmart.noticeMessage,
-        DEFAULT_SMARTLINK_CONFIG.noticeMessage,
-        450
-      ),
-      firstClickLabel: cleanShortText(
-        rawSmart.firstClickLabel,
-        DEFAULT_SMARTLINK_CONFIG.firstClickLabel,
-        80
-      ),
-      secondClickLabel: cleanShortText(
-        rawSmart.secondClickLabel,
-        DEFAULT_SMARTLINK_CONFIG.secondClickLabel,
-        80
-      ),
-      openInNewTab: rawSmart.openInNewTab !== false,
-    },
+    smartlink: sanitizeSmartlinkSection(obj.smartlink, DEFAULT_SMARTLINK_CONFIG),
+    downloadSmartlink: sanitizeSmartlinkSection(
+      obj.downloadSmartlink,
+      DEFAULT_DOWNLOAD_SMARTLINK_CONFIG
+    ),
     updatedAt:
       typeof obj.updatedAt === 'string' && obj.updatedAt.trim()
         ? obj.updatedAt
@@ -221,33 +235,49 @@ export function getAdsConfig(): AdsConfig {
   return cachedAdsConfig;
 }
 
+function validateSmartlinkPatch(
+  rawSection: unknown,
+  currentUrl: string,
+  emptyWhenEnabledError: string
+): { ok: true } | { ok: false; error: string } {
+  const smartObj =
+    rawSection && typeof rawSection === 'object' ? (rawSection as Record<string, unknown>) : {};
+
+  if (typeof smartObj.url !== 'undefined') {
+    const urlCheck = validateSmartlinkUrl(smartObj.url);
+    if (!urlCheck.ok) {
+      return { ok: false, error: urlCheck.error };
+    }
+    if (smartObj.enabled === true && !urlCheck.url) {
+      return { ok: false, error: emptyWhenEnabledError };
+    }
+  } else if (smartObj.enabled === true && !currentUrl) {
+    return { ok: false, error: emptyWhenEnabledError };
+  }
+  return { ok: true };
+}
+
 export function updateAdsConfig(
   input: Partial<AdsConfig>
 ): { ok: true; config: AdsConfig } | { ok: false; error: string } {
   const current = getAdsConfig();
   const body = (input ?? {}) as Record<string, unknown>;
-  const rawSmart =
-    body.smartlink && typeof body.smartlink === 'object'
-      ? (body.smartlink as Record<string, unknown>)
-      : current.smartlink;
 
-  if (typeof (rawSmart as Record<string, unknown>).url !== 'undefined') {
-    const urlCheck = validateSmartlinkUrl((rawSmart as Record<string, unknown>).url);
-    if (!urlCheck.ok) {
-      return { ok: false, error: urlCheck.error };
-    }
-    if ((rawSmart as Record<string, unknown>).enabled === true && !urlCheck.url) {
-      return {
-        ok: false,
-        error: 'Veuillez saisir une URL Smartlink valide (https://...) avant de l’activer.',
-      };
-    }
-  } else if ((rawSmart as Record<string, unknown>).enabled === true && !current.smartlink.url) {
-    return {
-      ok: false,
-      error: 'Veuillez saisir une URL Smartlink valide (https://...) avant de l’activer.',
-    };
-  }
+  const videoCheck = validateSmartlinkPatch(
+    body.smartlink && typeof body.smartlink === 'object' ? body.smartlink : current.smartlink,
+    current.smartlink.url,
+    'Veuillez saisir une URL Smartlink valide (https://...) avant de l’activer.'
+  );
+  if (!videoCheck.ok) return videoCheck;
+
+  const dlCheck = validateSmartlinkPatch(
+    body.downloadSmartlink && typeof body.downloadSmartlink === 'object'
+      ? body.downloadSmartlink
+      : current.downloadSmartlink,
+    current.downloadSmartlink.url,
+    'Veuillez saisir une URL Smartlink Providers Download valide (https://...) avant de l’activer.'
+  );
+  if (!dlCheck.ok) return dlCheck;
 
   const next = sanitizeAdsConfig({
     ...current,
@@ -255,6 +285,12 @@ export function updateAdsConfig(
     smartlink: {
       ...current.smartlink,
       ...(typeof body.smartlink === 'object' && body.smartlink ? body.smartlink : {}),
+    },
+    downloadSmartlink: {
+      ...current.downloadSmartlink,
+      ...(typeof body.downloadSmartlink === 'object' && body.downloadSmartlink
+        ? body.downloadSmartlink
+        : {}),
     },
     updatedAt: new Date().toISOString(),
   });
@@ -299,6 +335,10 @@ export function getPublicAdsConfig(viewer: {
     cfg.smartlink.enabled &&
     Boolean(cfg.smartlink.url) &&
     matchesAdsAudience(cfg.smartlink.audience, viewer);
+  const downloadSmartlinkAllowed =
+    cfg.downloadSmartlink.enabled &&
+    Boolean(cfg.downloadSmartlink.url) &&
+    matchesAdsAudience(cfg.downloadSmartlink.audience, viewer);
 
   return {
     enabled: tagsAllowed,
@@ -308,6 +348,7 @@ export function getPublicAdsConfig(viewer: {
     bodyEnabled: tagsAllowed && cfg.bodyEnabled && Boolean(cfg.bodyCode),
     bodyCode: tagsAllowed && cfg.bodyEnabled ? cfg.bodyCode : '',
     smartlink: smartlinkAllowed ? cfg.smartlink : null,
+    downloadSmartlink: downloadSmartlinkAllowed ? cfg.downloadSmartlink : null,
     updatedAt: cfg.updatedAt,
   };
 }

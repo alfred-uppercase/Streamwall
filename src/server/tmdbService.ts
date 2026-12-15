@@ -353,6 +353,7 @@ export async function enrichDetailWithTmdb(params: {
         enrichedEpisodes.push({
           saison: sNum,
           episode: tep.episode_number,
+          ...(upEp?.episodeId ? { episodeId: upEp.episodeId } : {}),
           titre: tep.name?.trim() || upEp?.titre || `Épisode ${tep.episode_number}`,
           description: tep.overview?.trim() || null,
           still: tep.still_path ? `${TMDB_STILL_BASE}${tep.still_path}` : null,
@@ -360,6 +361,7 @@ export async function enrichDetailWithTmdb(params: {
           runtime: tep.runtime ?? null,
           available: Boolean(upEp),
           url: upEp?.url ?? null,
+          ...(upEp?.providerDownloads?.length ? { providerDownloads: upEp.providerDownloads } : {}),
         });
       }
       // Also include any upstream episodes in this season numbered beyond TMDB's list

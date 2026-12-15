@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ChevronLeft, ChevronRight, Film, Play, Tv, X } from 'lucide-react';
 import { getContentDetailPath, getContentTypeLabel } from '../shared/types';
-import type { RankingEntry, Slide, WatchProgress } from '../shared/types';
+import type { HomeCustomSection, RankingEntry, Slide, WatchProgress } from '../shared/types';
 import { api, useAuth } from '../lib/client';
 import { useDocumentTitle, useSiteConfig } from '../lib/siteConfig';
 import { FavoriteButton, PosterCard, PosterSkeletonGrid } from '../components/PosterCard';
@@ -301,6 +301,59 @@ export function HomePage() {
     : [];
   const hasHero = homeQuery.isLoading || heroSlides.length > 0;
 
+  const visibleCustomSections = (data?.customSections ?? []).filter(
+    (sec) => sec.enabled && sec.items.length > 0
+  );
+  const topWeekSection = data?.topWeekSection ?? null;
+  const placeTopWeekInline = Boolean(!homeQuery.isLoading && topWeekSection && topWeekSection.order < 90);
+  const customBeforeTopWeek = placeTopWeekInline
+    ? visibleCustomSections.filter((sec) => sec.order <= (topWeekSection?.order ?? 90))
+    : visibleCustomSections;
+  const customAfterTopWeek = placeTopWeekInline
+    ? visibleCustomSections.filter((sec) => sec.order > (topWeekSection?.order ?? 90))
+    : [];
+
+  const renderCustomSection = (sec: HomeCustomSection) => (
+    <section key={sec.id} className="mb-14">
+      <div className="mb-5 flex flex-wrap items-baseline justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="font-display text-2xl font-bold text-foreground">{sec.title}</h2>
+          {sec.description && (
+            <p className="mt-0.5 text-sm text-muted-foreground">{sec.description}</p>
+          )}
+        </div>
+        {sec.viewAllLabel && sec.viewAllPath && (
+          <Link
+            to={sec.viewAllPath}
+            className="text-sm font-medium text-muted-foreground hover:text-primary whitespace-nowrap shrink-0"
+          >
+            {sec.viewAllLabel}
+          </Link>
+        )}
+      </div>
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-5 md:grid-cols-4 lg:grid-cols-6">
+        {sec.items.slice(0, 18).map((item) => {
+          const epText =
+            item.dernier_episode != null && item.total_episodes != null
+              ? `Ép. ${item.dernier_episode}/${item.total_episodes}`
+              : item.dernier_episode != null
+                ? `Ép. ${item.dernier_episode}`
+                : item.total_episodes != null
+                  ? `${item.total_episodes} ép.`
+                  : null;
+          const metaText = epText ? [epText, item.langue].filter(Boolean).join(' · ') : '';
+          return (
+            <PosterCard
+              key={`hs-${sec.id}-${item.item_type}:${item.id}-${item.saison ?? ''}-${item.dernier_episode ?? ''}`}
+              item={item}
+              subtitleOverride={metaText || undefined}
+            />
+          );
+        })}
+      </div>
+    </section>
+  );
+
   return (
     <div>
       {homeQuery.isLoading ? (
@@ -360,50 +413,17 @@ export function HomePage() {
             <PosterSkeletonGrid count={18} />
           </section>
         ) : (
-          (data?.customSections ?? [])
-            .filter((sec) => sec.enabled && sec.items.length > 0)
-            .map((sec) => (
-              <section key={sec.id} className="mb-14">
-                <div className="mb-5 flex flex-wrap items-baseline justify-between gap-4">
-                  <div className="min-w-0">
-                    <h2 className="font-display text-2xl font-bold text-foreground">
-                      {sec.title}
-                    </h2>
-                    {sec.description && (
-                      <p className="mt-0.5 text-sm text-muted-foreground">{sec.description}</p>
-                    )}
-                  </div>
-                  {sec.viewAllLabel && sec.viewAllPath && (
-                    <Link
-                      to={sec.viewAllPath}
-                      className="text-sm font-medium text-muted-foreground hover:text-primary whitespace-nowrap shrink-0"
-                    >
-                      {sec.viewAllLabel}
-                    </Link>
-                  )}
-                </div>
-                <div className="grid grid-cols-3 gap-2.5 sm:gap-5 md:grid-cols-4 lg:grid-cols-6">
-                  {sec.items.slice(0, 18).map((item) => {
-                    const epText =
-                      item.dernier_episode != null && item.total_episodes != null
-                        ? `Ép. ${item.dernier_episode}/${item.total_episodes}`
-                        : item.dernier_episode != null
-                          ? `Ép. ${item.dernier_episode}`
-                          : item.total_episodes != null
-                            ? `${item.total_episodes} ép.`
-                            : null;
-                    const metaText = epText ? [epText, item.langue].filter(Boolean).join(' · ') : '';
-                    return (
-                      <PosterCard
-                        key={`hs-${sec.id}-${item.item_type}:${item.id}-${item.saison ?? ''}-${item.dernier_episode ?? ''}`}
-                        item={item}
-                        subtitleOverride={metaText || undefined}
-                      />
-                    );
-                  })}
-                </div>
-              </section>
-            ))
+          <>
+            {customBeforeTopWeek.map(renderCustomSection)}
+            {placeTopWeekInline && (
+              <TopWeekRankingSection
+                entries={data?.week ?? []}
+                section={topWeekSection}
+                loading={false}
+              />
+            )}
+            {customAfterTopWeek.map(renderCustomSection)}
+          </>
         )}
 
         {/* Uniquement pour toi */}
@@ -480,8 +500,14 @@ export function HomePage() {
         </section>
       )}
 
-      {/* Top de la semaine */}
-      <TopWeekRankingSection entries={data?.week ?? []} loading={homeQuery.isLoading} />
+      {/* Top de la semaine (emplacement par défaut en bas de page) */}
+      {!placeTopWeekInline && (
+        <TopWeekRankingSection
+          entries={data?.week ?? []}
+          section={topWeekSection}
+          loading={homeQuery.isLoading}
+        />
+      )}
       </main>
     </div>
   );
@@ -586,14 +612,25 @@ function TopWeekPoster({
 
 function TopWeekRankingSection({
   entries,
+  section,
   loading,
 }: {
   entries: RankingEntry[];
+  section?: HomeCustomSection | null;
   loading: boolean;
 }) {
   const { showTopWeekPlays = true } = useSiteConfig();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+
+  if (!loading && (!section || !section.enabled)) {
+    return null;
+  }
+
   const topEntries = entries.slice(0, 10);
+  const headingTitle = section?.title || 'Top de la semaine';
+  const headingDescription = section
+    ? section.description
+    : 'Les 10 titres les plus lancés cette semaine';
 
   const scrollStrip = (direction: -1 | 1) => {
     const el = scrollerRef.current;
@@ -603,35 +640,45 @@ function TopWeekRankingSection({
   };
 
   return (
-    <section className="mb-8" aria-label="Top de la semaine">
-      <div className="mb-5 flex items-end justify-between gap-4">
+    <section className="mb-12" aria-label={headingTitle}>
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h2 className="font-display text-2xl font-bold text-foreground">Top de la semaine</h2>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Les 10 titres les plus lancés cette semaine
-          </p>
+          <h2 className="font-display text-2xl font-bold text-foreground">{headingTitle}</h2>
+          {headingDescription && (
+            <p className="mt-0.5 text-sm text-muted-foreground">{headingDescription}</p>
+          )}
         </div>
 
-        {topEntries.length > 0 && (
-          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              aria-label="Faire défiler le classement vers la gauche"
-              onClick={() => scrollStrip(-1)}
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
+        <div className="flex items-center gap-3 shrink-0">
+          {section?.viewAllLabel && section?.viewAllPath && (
+            <Link
+              to={section.viewAllPath}
+              className="text-sm font-medium text-muted-foreground hover:text-primary whitespace-nowrap shrink-0"
             >
-              <ChevronLeft className="size-4" />
-            </button>
-            <button
-              type="button"
-              aria-label="Faire défiler le classement vers la droite"
-              onClick={() => scrollStrip(1)}
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
-            >
-              <ChevronRight className="size-4" />
-            </button>
-          </div>
-        )}
+              {section.viewAllLabel}
+            </Link>
+          )}
+          {topEntries.length > 0 && (
+            <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                aria-label="Faire défiler le classement vers la gauche"
+                onClick={() => scrollStrip(-1)}
+                className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
+              >
+                <ChevronLeft className="size-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Faire défiler le classement vers la droite"
+                onClick={() => scrollStrip(1)}
+                className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-card text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
+              >
+                <ChevronRight className="size-4" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {loading ? (

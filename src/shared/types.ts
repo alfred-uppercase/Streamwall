@@ -42,9 +42,16 @@ export interface CastMember {
   role: string | null;
 }
 
+export interface ProviderDownloadLink {
+  provider: string;
+  lang?: string;
+  link: string;
+}
+
 export interface Episode {
   saison: number;
   episode: number;
+  episodeId?: number | null;
   titre: string | null;
   description?: string | null;
   still?: string | null;
@@ -52,6 +59,7 @@ export interface Episode {
   runtime?: number | null;
   available?: boolean;
   url?: string | null;
+  providerDownloads?: ProviderDownloadLink[];
 }
 
 export interface SeasonMeta {
@@ -139,6 +147,7 @@ export interface DetailResponse {
   };
   downloads?: FilmDownloadItem[];
   lockedDownloads?: LockedFilmDownloadItem[];
+  providerDownloads?: ProviderDownloadLink[];
   downloadCount?: number;
   downloadLocked?: boolean;
   downloadMessage?: string;
@@ -588,7 +597,14 @@ export interface RankingEntry {
   plays: number;
 }
 
-export type HomeSectionSourceMode = 'manual' | 'api';
+export type HomeSectionSourceMode = 'manual' | 'api' | 'top_week';
+
+export interface TopWeekExcludedItem {
+  item_type: ContentItemType;
+  id: string;
+  titre: string;
+  poster: string | null;
+}
 
 export interface HomeSectionItem extends Item {
   dernier_episode?: number | null;
@@ -635,6 +651,7 @@ export interface HomeCustomSection {
   sourceMode: HomeSectionSourceMode;
   apiConfig?: HomeSectionApiConfig;
   items: HomeSectionItem[];
+  excludedItems?: TopWeekExcludedItem[];
   isBuiltin?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -655,6 +672,7 @@ export interface HomePayload {
     viewedAt: string;
   }[];
   week: RankingEntry[];
+  topWeekSection?: HomeCustomSection | null;
   customSections?: HomeCustomSection[];
 }
 
@@ -1465,6 +1483,7 @@ export interface AdsConfig {
   bodyEnabled: boolean;
   bodyCode: string;
   smartlink: SmartlinkConfig;
+  downloadSmartlink: SmartlinkConfig;
   updatedAt: string;
 }
 
@@ -1476,6 +1495,7 @@ export interface PublicAdsConfig {
   bodyEnabled: boolean;
   bodyCode: string;
   smartlink: SmartlinkConfig | null;
+  downloadSmartlink: SmartlinkConfig | null;
   updatedAt: string;
 }
 

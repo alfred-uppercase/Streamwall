@@ -43,6 +43,7 @@ import type {
   PinoyListFilters,
   PlayerKey,
   PlayerTemplates,
+  ProviderDownloadLink,
   RankingEntry,
   RuntimeMode,
   SiteConfig,
@@ -315,12 +316,16 @@ import {
 } from './src/server/tvStore.ts';
 import {
   BUILTIN_LAST_SERIES_ID,
+  BUILTIN_TOP_WEEK_ID,
   MAX_HOME_SECTIONS,
   MAX_ITEMS_PER_HOME_SECTION,
   deleteHomeSection,
+  getHomeSection,
   isBuiltinLastSeriesDeleted,
+  isBuiltinTopWeekDeleted,
   listHomeSections,
   restoreBuiltinLastSeriesSection,
+  restoreBuiltinTopWeekSection,
   sanitizeHomeSectionApiConfig,
   upsertHomeSection,
   validateHomeSectionEndpointUrl,
@@ -352,7 +357,10 @@ import {
   testFilmDownloadApi,
   validateFilmDownloadApiUrl,
 } from './src/server/filmDownloadsService.ts';
-import { decryptProtectedLink } from './src/server/linkProtectService.ts';
+import {
+  decryptProtectedLink,
+  sanitizeExternalDownloadUrl,
+} from './src/server/linkProtectService.ts';
 import { getAdsConfig, getPublicAdsConfig, updateAdsConfig } from './src/server/adsStore.ts';
 import {
   bumpClientCacheVersion,
@@ -1953,6 +1961,98 @@ function computeLocalRankings(days: number): RankingEntry[] {
     .map((r) => ({ item: r.item, viewers: r.viewers.size, plays: r.plays }));
 }
 
+function buildTopWeekRankings(
+  catalogCandidates: Item[],
+  excludedItems: Array<{ item_type: ContentItemType; id: string }> = [],
+  limit = 10
+): RankingEntry[] {
+  const excludedKeys = new Set<string>(
+    excludedItems.map((ex) => `${ex.item_type}:${ex.id}`)
+  );
+  const topWeek: RankingEntry[] = [];
+  const pickedWeekKeys = new Set<string>();
+  const pushWeekEntry = (entry: RankingEntry | null) => {
+    if (!entry || !entry.item?.id || topWeek.length >= limit) return;
+    const k = `${entry.item.item_type}:${entry.item.id}`;
+    if (excludedKeys.has(k) || pickedWeekKeys.has(k)) return;
+    pickedWeekKeys.add(k);
+    topWeek.push(entry);
+  };
+
+  const playedWeek = getTopPlayedTitles(7, 150);
+  for (const stat of playedWeek) {
+    let resolvedType: ContentItemType =
+      stat.itemType === 'custom' ? 'custom:custom' : stat.itemType;
+    let resolvedId = stat.itemId;
+    if (stat.itemType === 'pinoy') {
+      const m = stat.path.match(/^\/pinoy\/([^/?#]+)$/);
+      if (m) resolvedId = decodeURIComponent(m[1]);
+    } else if (stat.itemType === 'custom') {
+      const m = stat.path.match(/^\/c\/([^/]+)\/([^/?#]+)$/);
+      if (m) {
+        resolvedType = `custom:${decodeURIComponent(m[1])}`;
+        resolvedId = decodeURIComponent(m[2]);
+      }
+    }
+
+    if (excludedKeys.has(`${resolvedType}:${resolvedId}`)) continue;
+
+    const indexed =
+      resolvedType === 'film' || resolvedType === 'serie' || resolvedType === 'anime'
+        ? getIndexedCatalogEntry(resolvedType, resolvedId)
+        : null;
+    const candidate =
+      catalogCandidates.find(
+        (c) => c.id === resolvedId && c.item_type === resolvedType
+      ) ?? null;
+
+    const resolvedItem: Item = indexed
+      ? {
+          id: indexed.id,
+          titre: indexed.titre || stat.title,
+          poster: indexed.poster || stat.poster,
+          qualite: indexed.qualite,
+          langue: indexed.langue,
+          item_type: indexed.item_type,
+          saison: null,
+          genre: indexed.genre,
+          annee: indexed.annee,
+          tmdbId: indexed.tmdbId,
+        }
+      : candidate
+        ? {
+            ...candidate,
+            titre: candidate.titre || stat.title,
+            poster: candidate.poster || stat.poster,
+          }
+        : {
+            id: resolvedId,
+            titre: stat.title,
+            poster: stat.poster,
+            qualite: null,
+            langue: null,
+            item_type: resolvedType,
+            saison: null,
+          };
+
+    pushWeekEntry({
+      item: resolvedItem,
+      viewers: stat.plays,
+      plays: stat.plays,
+    });
+    if (topWeek.length >= limit) break;
+  }
+
+  if (topWeek.length < limit) {
+    for (const candidate of catalogCandidates) {
+      pushWeekEntry({ item: candidate, viewers: 0, plays: 0 });
+      if (topWeek.length >= limit) break;
+    }
+  }
+
+  return topWeek;
+}
+
 interface IndexedCatalogEntry {
   id: string;
   titre: string;
@@ -2443,7 +2543,49 @@ interface RawUpstreamDetailJson {
   item?: Record<string, unknown> | null;
   cast?: Array<Record<string, unknown>>;
   related?: Array<Record<string, unknown>>;
+  players?: Array<Record<string, unknown>>;
   episodes?: Array<Record<string, unknown>>;
+}
+
+function parseUpstreamProviderPlayers(rawPlayers: unknown): ProviderDownloadLink[] {
+  if (!Array.isArray(rawPlayers)) return [];
+  const out: ProviderDownloadLink[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawPlayers) {
+    if (out.length >= 30) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    const safeLink = sanitizeExternalDownloadUrl(obj.link ?? obj.url);
+    if (!safeLink) continue;
+
+    let provider =
+      typeof obj.provider === 'string'
+        ? obj.provider.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 64)
+        : '';
+    if (!provider) {
+      try {
+        provider = new URL(safeLink).hostname.replace(/^www\./i, '').slice(0, 64);
+      } catch {
+        provider = 'Lecteur';
+      }
+    }
+
+    const lang =
+      typeof obj.lang === 'string'
+        ? obj.lang.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 64)
+        : '';
+
+    const key = `${provider.toLowerCase()}::${safeLink}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    out.push({
+      provider,
+      ...(lang ? { lang } : {}),
+      link: safeLink,
+    });
+  }
+  return out;
 }
 
 async function queryDetailsApi(
@@ -2484,19 +2626,21 @@ async function fetchUpstreamDetail(
   cast: CastMember[];
   related: Item[];
   episodes: Episode[];
+  providerDownloads: ProviderDownloadLink[];
   live: boolean;
 }> {
   const [origin, detailEndpoint] = await Promise.all([getOrigin(), getDetailApiUrl()]);
   const resolvedDetailBase = resolveCoreEndpointUrl(detailEndpoint, origin, DEFAULT_DETAIL_API_URL);
   if (!resolvedDetailBase) {
-    return { ...buildFallbackDetail(type, id), live: false };
+    return { ...buildFallbackDetail(type, id), providerDownloads: [], live: false };
   }
-  const cacheKey = `detail:v3:${resolvedDetailBase}:${type}:${id}`;
+  const cacheKey = `detail:v4:${resolvedDetailBase}:${type}:${id}`;
   const cached = getCached<{
     item: DetailItem | null;
     cast: CastMember[];
     related: Item[];
     episodes: Episode[];
+    providerDownloads: ProviderDownloadLink[];
     live: boolean;
   }>(cacheKey);
   if (cached) return cached;
@@ -2507,6 +2651,7 @@ async function fetchUpstreamDetail(
       cast: CastMember[];
       related: Item[];
       episodes: Episode[];
+      providerDownloads: ProviderDownloadLink[];
       live: boolean;
     }>(cacheKey);
     if (recheck) return recheck;
@@ -2533,18 +2678,18 @@ async function fetchUpstreamDetail(
       // treat the item as disabled/unavailable in upstream admin — do NOT resurrect from stale index.
       if (json?.success === false || (json && 'visible' in json && !isExplicitlyVisibleFlag(json.visible))) {
         unindexCatalogEntry(id);
-        return { item: null, cast: [], related: [], episodes: [], live: true };
+        return { item: null, cast: [], related: [], episodes: [], providerDownloads: [], live: true };
       }
 
       if (respondedCleanly && !json?.item) {
         unindexCatalogEntry(id);
-        return { item: null, cast: [], related: [], episodes: [], live: true };
+        return { item: null, cast: [], related: [], episodes: [], providerDownloads: [], live: true };
       }
 
       let matchedByExactId = Boolean(json?.item && String(json.item.id ?? '') === id);
       if (matchedByExactId && !isUpstreamItemVisible(json?.item ?? null, json?.visible)) {
         unindexCatalogEntry(id);
-        return { item: null, cast: [], related: [], episodes: [], live: true };
+        return { item: null, cast: [], related: [], episodes: [], providerDownloads: [], live: true };
       }
 
       let indexedFallback: IndexedCatalogEntry | null = null;
@@ -2568,12 +2713,12 @@ async function fetchUpstreamDetail(
               (viaTmdb && 'visible' in viaTmdb && !isExplicitlyVisibleFlag(viaTmdb.visible))
             ) {
               unindexCatalogEntry(id);
-              return { item: null, cast: [], related: [], episodes: [], live: true };
+              return { item: null, cast: [], related: [], episodes: [], providerDownloads: [], live: true };
             }
             if (viaTmdb?.item && String(viaTmdb.item.id ?? '') === id) {
               if (!isUpstreamItemVisible(viaTmdb.item, viaTmdb.visible)) {
                 unindexCatalogEntry(id);
-                return { item: null, cast: [], related: [], episodes: [], live: true };
+                return { item: null, cast: [], related: [], episodes: [], providerDownloads: [], live: true };
               }
               json = viaTmdb;
               matchedByExactId = true;
@@ -2583,7 +2728,7 @@ async function fetchUpstreamDetail(
             ) {
               if (!isUpstreamItemVisible(viaTmdb.item, viaTmdb.visible)) {
                 unindexCatalogEntry(id);
-                return { item: null, cast: [], related: [], episodes: [], live: true };
+                return { item: null, cast: [], related: [], episodes: [], providerDownloads: [], live: true };
               }
               // Two catalog items share the same tmdbId: keep metadata from indexedFallback and cast/episodes from viaTmdb
               json = viaTmdb;
@@ -2594,7 +2739,7 @@ async function fetchUpstreamDetail(
 
       if (!matchedByExactId && !indexedFallback) {
         unindexCatalogEntry(id);
-        return { item: null, cast: [], related: [], episodes: [], live: true };
+        return { item: null, cast: [], related: [], episodes: [], providerDownloads: [], live: true };
       }
 
       const raw = matchedByExactId ? json?.item : undefined;
@@ -2691,15 +2836,25 @@ async function fetchUpstreamDetail(
         : [];
 
       const episodes: Episode[] = allowExtrasFromJson
-        ? (json?.episodes ?? []).map((e, idx) => ({
-            saison: Number(e.saison) || 1,
-            episode: Number(e.episode) || idx + 1,
-            titre: (e.titre as string) || `Épisode ${Number(e.episode) || idx + 1}`,
-            url: (e.url as string) || null,
-          }))
+        ? (json?.episodes ?? []).map((e, idx) => {
+            const epProviders = parseUpstreamProviderPlayers(e.players);
+            const epIdNum = Number(e.episode_id);
+            return {
+              saison: Number(e.saison) || 1,
+              episode: Number(e.episode) || idx + 1,
+              ...(Number.isInteger(epIdNum) && epIdNum > 0 ? { episodeId: epIdNum } : {}),
+              titre: (e.titre as string) || `Épisode ${Number(e.episode) || idx + 1}`,
+              url: (e.url as string) || null,
+              ...(epProviders.length > 0 ? { providerDownloads: epProviders } : {}),
+            };
+          })
         : [];
 
-      const result = { item, cast, related, episodes, live: true };
+      const providerDownloads: ProviderDownloadLink[] = allowExtrasFromJson
+        ? parseUpstreamProviderPlayers(json?.players)
+        : [];
+
+      const result = { item, cast, related, episodes, providerDownloads, live: true };
       return setCached(cacheKey, result, 180_000, 900_000);
     } catch (err) {
       const stale = getStaleCached<{
@@ -2707,6 +2862,7 @@ async function fetchUpstreamDetail(
         cast: CastMember[];
         related: Item[];
         episodes: Episode[];
+        providerDownloads: ProviderDownloadLink[];
         live: boolean;
       }>(cacheKey);
       if (stale) return stale;
@@ -2719,7 +2875,7 @@ async function fetchUpstreamDetail(
         err,
       });
       const fb = buildFallbackDetail(type, id);
-      return { ...fb, live: false };
+      return { ...fb, providerDownloads: [], live: false };
     }
   });
 }
@@ -4067,90 +4223,21 @@ export async function createApiApp(): Promise<express.Express> {
 
     const base = await getHomeBase();
 
+    const topWeekSec = getHomeSection(BUILTIN_TOP_WEEK_ID);
+    const topWeekActive =
+      !isBuiltinTopWeekDeleted() && (topWeekSec ? topWeekSec.enabled : true);
     const catalogCandidates: Item[] = [...base.latest, ...base.slider, ...FALLBACK_ITEMS];
-    const topWeek: RankingEntry[] = [];
-    const pickedWeekKeys = new Set<string>();
-    const pushWeekEntry = (entry: RankingEntry | null) => {
-      if (!entry || !entry.item?.id || topWeek.length >= 10) return;
-      const k = `${entry.item.item_type}:${entry.item.id}`;
-      if (pickedWeekKeys.has(k)) return;
-      pickedWeekKeys.add(k);
-      topWeek.push(entry);
-    };
-
-    const playedWeek = getTopPlayedTitles(7, 15);
-    for (const stat of playedWeek) {
-      let resolvedType: ContentItemType =
-        stat.itemType === 'custom' ? 'custom:custom' : stat.itemType;
-      let resolvedId = stat.itemId;
-      if (stat.itemType === 'pinoy') {
-        const m = stat.path.match(/^\/pinoy\/([^/?#]+)$/);
-        if (m) resolvedId = decodeURIComponent(m[1]);
-      } else if (stat.itemType === 'custom') {
-        const m = stat.path.match(/^\/c\/([^/]+)\/([^/?#]+)$/);
-        if (m) {
-          resolvedType = `custom:${decodeURIComponent(m[1])}`;
-          resolvedId = decodeURIComponent(m[2]);
-        }
-      }
-
-      const indexed =
-        resolvedType === 'film' || resolvedType === 'serie' || resolvedType === 'anime'
-          ? getIndexedCatalogEntry(resolvedType, resolvedId)
-          : null;
-      const candidate =
-        catalogCandidates.find(
-          (c) => c.id === resolvedId && c.item_type === resolvedType
-        ) ?? null;
-
-      const resolvedItem: Item = indexed
-        ? {
-            id: indexed.id,
-            titre: indexed.titre || stat.title,
-            poster: indexed.poster || stat.poster,
-            qualite: indexed.qualite,
-            langue: indexed.langue,
-            item_type: indexed.item_type,
-            saison: null,
-            genre: indexed.genre,
-            annee: indexed.annee,
-            tmdbId: indexed.tmdbId,
-          }
-        : candidate
-          ? {
-              ...candidate,
-              titre: candidate.titre || stat.title,
-              poster: candidate.poster || stat.poster,
-            }
-          : {
-              id: resolvedId,
-              titre: stat.title,
-              poster: stat.poster,
-              qualite: null,
-              langue: null,
-              item_type: resolvedType,
-              saison: null,
-            };
-
-      pushWeekEntry({
-        item: resolvedItem,
-        viewers: stat.plays,
-        plays: stat.plays,
-      });
-      if (topWeek.length >= 10) break;
-    }
-
-    if (topWeek.length < 10) {
-      for (const candidate of catalogCandidates) {
-        pushWeekEntry({ item: candidate, viewers: 0, plays: 0 });
-        if (topWeek.length >= 10) break;
-      }
-    }
+    const topWeek: RankingEntry[] = topWeekActive
+      ? buildTopWeekRankings(catalogCandidates, topWeekSec?.excludedItems ?? [], 10)
+      : [];
 
     const enabledSectionsRaw = listHomeSections(false);
     let anyApiSectionLive = false;
     const resolvedSections = await Promise.all(
       enabledSectionsRaw.map(async (sec): Promise<HomeCustomSection> => {
+        if (sec.sourceMode === 'top_week') {
+          return { ...sec, items: [] };
+        }
         if (sec.sourceMode === 'api' && sec.apiConfig) {
           const apiRes = await fetchHomeSectionApiItems(sec.apiConfig, base.origin);
           if (apiRes.live) anyApiSectionLive = true;
@@ -4194,7 +4281,9 @@ export async function createApiApp(): Promise<express.Express> {
         }))
       : [];
 
-    const customSections = resolvedSections.filter((s) => s.items.length > 0);
+    const customSections = resolvedSections.filter(
+      (s) => s.id !== BUILTIN_TOP_WEEK_ID && s.items.length > 0
+    );
 
     let forYou: Item[] = [];
     let continueWatching: WatchProgress[] = [];
@@ -4313,6 +4402,13 @@ export async function createApiApp(): Promise<express.Express> {
       continueWatching,
       friendsActivity,
       week: topWeek.slice(0, 10),
+      topWeekSection: topWeekSec
+        ? {
+            ...topWeekSec,
+            items: [],
+            excludedItems: undefined,
+          }
+        : null,
       customSections,
     });
   });
@@ -4647,7 +4743,7 @@ export async function createApiApp(): Promise<express.Express> {
       getOrigin(),
       getDetailApiUrl(),
     ]);
-    const detailCacheKey = `enriched-detail:v4:${detailOrigin}:${detailEndpoint}:${type}:${id}:${tmdbApiKey.slice(0, 6)}`;
+    const detailCacheKey = `enriched-detail:v5:${detailOrigin}:${detailEndpoint}:${type}:${id}:${tmdbApiKey.slice(0, 6)}`;
 
     type CachedDetailPayload = Omit<DetailResponse, 'rating'>;
     let baseDetail = getCached<CachedDetailPayload>(detailCacheKey);
@@ -4691,7 +4787,7 @@ export async function createApiApp(): Promise<express.Express> {
           sameGenre = cat.items.filter((x) => x.id !== String(enriched.item.id)).slice(0, 6);
         }
 
-        const built = {
+        const built: CachedDetailPayload = {
           item: enriched.item,
           cast: detail.cast,
           related: detail.related,
@@ -4699,6 +4795,9 @@ export async function createApiApp(): Promise<express.Express> {
           episodes: enriched.episodes,
           seasonsMeta: enriched.seasonsMeta,
           tmdbRating: enriched.tmdbRating,
+          ...(detail.providerDownloads.length > 0
+            ? { providerDownloads: detail.providerDownloads }
+            : {}),
         };
         return setCached(detailCacheKey, built, 180_000, 900_000);
       });
@@ -4776,6 +4875,9 @@ export async function createApiApp(): Promise<express.Express> {
       seasonsMeta: baseDetail.seasonsMeta,
       tmdbRating: baseDetail.tmdbRating,
       rating: { average, count, myScore },
+      ...(baseDetail.providerDownloads?.length
+        ? { providerDownloads: baseDetail.providerDownloads }
+        : {}),
       ...(hasDownloads
         ? {
             downloads: canDownload ? filmDownloads : [],
@@ -7252,6 +7354,31 @@ export async function createApiApp(): Promise<express.Express> {
   // ─────────────────────────────────────────────────────────────────────────
   // ADMIN CUSTOM HOMEPAGE SECTIONS (Manual & Dynamic API sections, max 18 items)
   // ─────────────────────────────────────────────────────────────────────────
+  const getAdminTopWeekPreview = (): RankingEntry[] => {
+    const topWeekSec = getHomeSection(BUILTIN_TOP_WEEK_ID);
+    const indexedPool: Item[] = [];
+    for (const entry of catalogIndex.values()) {
+      indexedPool.push({
+        id: entry.id,
+        titre: entry.titre,
+        poster: entry.poster,
+        qualite: entry.qualite,
+        langue: entry.langue,
+        item_type: entry.item_type,
+        saison: null,
+        genre: entry.genre,
+        annee: entry.annee,
+        tmdbId: entry.tmdbId,
+      });
+      if (indexedPool.length >= 60) break;
+    }
+    return buildTopWeekRankings(
+      [...indexedPool, ...FALLBACK_ITEMS],
+      topWeekSec?.excludedItems ?? [],
+      10
+    );
+  };
+
   app.get('/api/admin/home-sections', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
@@ -7260,6 +7387,8 @@ export async function createApiApp(): Promise<express.Express> {
       maxItems: MAX_ITEMS_PER_HOME_SECTION,
       maxSections: MAX_HOME_SECTIONS,
       builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+      builtinTopWeekDeleted: isBuiltinTopWeekDeleted(),
+      topWeekPreview: getAdminTopWeekPreview(),
     });
   });
 
@@ -7278,7 +7407,11 @@ export async function createApiApp(): Promise<express.Express> {
   app.post('/api/admin/home-sections/restore-builtin', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
-    const outcome = restoreBuiltinLastSeriesSection();
+    const target = req.body?.target === 'top_week' ? 'top_week' : 'last_series';
+    const outcome =
+      target === 'top_week'
+        ? restoreBuiltinTopWeekSection()
+        : restoreBuiltinLastSeriesSection();
     clearHomeSectionApiCache();
     upstreamCache.deleteByPrefix('home:base:');
     bumpClientCacheVersion('Restauration section accueil');
@@ -7286,6 +7419,8 @@ export async function createApiApp(): Promise<express.Express> {
       section: outcome.section,
       sections: listHomeSections(true),
       builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+      builtinTopWeekDeleted: isBuiltinTopWeekDeleted(),
+      topWeekPreview: getAdminTopWeekPreview(),
     });
   });
 
@@ -7304,6 +7439,8 @@ export async function createApiApp(): Promise<express.Express> {
       section: outcome.section,
       sections: listHomeSections(true),
       builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+      builtinTopWeekDeleted: isBuiltinTopWeekDeleted(),
+      topWeekPreview: getAdminTopWeekPreview(),
     });
   });
 
@@ -7323,6 +7460,8 @@ export async function createApiApp(): Promise<express.Express> {
       section: outcome.section,
       sections: listHomeSections(true),
       builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+      builtinTopWeekDeleted: isBuiltinTopWeekDeleted(),
+      topWeekPreview: getAdminTopWeekPreview(),
     });
   });
 
@@ -7341,6 +7480,8 @@ export async function createApiApp(): Promise<express.Express> {
       ok: true,
       sections: listHomeSections(true),
       builtinLastSeriesDeleted: isBuiltinLastSeriesDeleted(),
+      builtinTopWeekDeleted: isBuiltinTopWeekDeleted(),
+      topWeekPreview: getAdminTopWeekPreview(),
     });
   });
 

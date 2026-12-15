@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
   Code2,
+  Download,
   ExternalLink,
   Info,
   Megaphone,
@@ -82,6 +83,19 @@ const DEFAULT_DRAFT: AdsConfig = {
     secondClickLabel: 'Lancer la vidéo (Prêt · 2/2)',
     openInNewTab: true,
   },
+  downloadSmartlink: {
+    enabled: false,
+    url: '',
+    audience: 'guests_and_free',
+    triggerMode: 'per_item',
+    cooldownMinutes: 15,
+    noticeTitle: 'Téléchargement direct gratuit',
+    noticeMessage:
+      'Le 1er clic ouvre un onglet publicitaire pour soutenir le site. Cliquez une deuxième fois pour ouvrir le lien Providers Download.',
+    firstClickLabel: 'Continuer vers le lien',
+    secondClickLabel: 'Télécharger maintenant',
+    openInNewTab: true,
+  },
   updatedAt: '',
 };
 
@@ -90,6 +104,7 @@ export function AdminAdsTab() {
   const [draft, setDraft] = useState<AdsConfig>(DEFAULT_DRAFT);
   const [initialized, setInitialized] = useState(false);
   const [previewStep, setPreviewStep] = useState<1 | 2>(1);
+  const [dlPreviewStep, setDlPreviewStep] = useState<1 | 2>(1);
 
   const adsQuery = useQuery({
     queryKey: ['admin-ads'],
@@ -98,7 +113,14 @@ export function AdminAdsTab() {
 
   useEffect(() => {
     if (adsQuery.data?.config && !initialized) {
-      setDraft(adsQuery.data.config);
+      setDraft({
+        ...DEFAULT_DRAFT,
+        ...adsQuery.data.config,
+        downloadSmartlink: {
+          ...DEFAULT_DRAFT.downloadSmartlink,
+          ...(adsQuery.data.config.downloadSmartlink ?? {}),
+        },
+      });
       setInitialized(true);
     }
   }, [adsQuery.data?.config, initialized]);
@@ -528,6 +550,243 @@ export function AdminAdsTab() {
                 <span>
                   L’écran reste sur la page streaming — le compteur sur le bouton passe à{' '}
                   <strong className="text-foreground">2/2</strong> pour lancer le film ou l’épisode.
+                </span>
+              </>
+            )}
+          </p>
+        </div>
+      </section>
+
+      {/* Smartlink Ads before Providers Download */}
+      <section className="rounded-xl border border-border bg-card p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
+          <div className="flex items-start gap-3">
+            <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background text-primary">
+              <Download className="size-5" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-semibold text-foreground">
+                Smartlink Ads avant Providers Download
+              </h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Ouvre un onglet publicitaire Smartlink avant l’ouverture des liens directs{' '}
+                <strong className="text-foreground">Providers Download</strong> (uqload, playmogo, etc.) pour les films et épisodes. Les liens 1fichier restent protégés par Link Protect.
+              </p>
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3.5 py-2 text-xs font-semibold text-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draft.downloadSmartlink.enabled}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  downloadSmartlink: { ...prev.downloadSmartlink, enabled: e.target.checked },
+                }))
+              }
+              className="size-4 accent-primary"
+            />
+            <span>Activer avant Providers Download</span>
+          </label>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="md:col-span-2 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="download-smartlink-url"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                URL du Smartlink Providers Download (https://...)
+              </label>
+              {draft.smartlink.url.trim() && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      downloadSmartlink: {
+                        ...prev.downloadSmartlink,
+                        url: prev.smartlink.url,
+                      },
+                    }))
+                  }
+                  className="text-xs font-medium text-primary hover:underline"
+                >
+                  Copier l’URL du Smartlink vidéo
+                </button>
+              )}
+            </div>
+            <input
+              id="download-smartlink-url"
+              type="url"
+              value={draft.downloadSmartlink.url}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  downloadSmartlink: { ...prev.downloadSmartlink, url: e.target.value },
+                }))
+              }
+              placeholder="https://votre-regie-pub.com/smartlink-download/..."
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </div>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Audience ciblée (Providers Download)
+            </span>
+            <select
+              value={draft.downloadSmartlink.audience}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  downloadSmartlink: {
+                    ...prev.downloadSmartlink,
+                    audience: e.target.value as AdsAudienceRule,
+                  },
+                }))
+              }
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none"
+            >
+              {AUDIENCE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-sm">
+              <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                Fréquence d’ouverture
+              </span>
+              <select
+                value={draft.downloadSmartlink.triggerMode}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    downloadSmartlink: {
+                      ...prev.downloadSmartlink,
+                      triggerMode: e.target.value as SmartlinkTriggerMode,
+                    },
+                  }))
+                }
+                className="w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none"
+              >
+                {TRIGGER_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block text-sm">
+              <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                Délai (minutes)
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={1440}
+                disabled={draft.downloadSmartlink.triggerMode !== 'cooldown_minutes'}
+                value={draft.downloadSmartlink.cooldownMinutes}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    downloadSmartlink: {
+                      ...prev.downloadSmartlink,
+                      cooldownMinutes: Math.max(1, Number(e.target.value) || 15),
+                    },
+                  }))
+                }
+                className="w-full rounded-lg border border-input bg-background px-3 py-2.5 font-mono text-sm text-foreground tabular-nums disabled:opacity-50 focus:border-primary focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <label className="block text-sm md:col-span-2">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Message affiché au-dessus des liens Providers Download
+            </span>
+            <textarea
+              rows={2}
+              maxLength={450}
+              value={draft.downloadSmartlink.noticeMessage}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  downloadSmartlink: {
+                    ...prev.downloadSmartlink,
+                    noticeMessage: e.target.value,
+                  },
+                }))
+              }
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+        </div>
+
+        {/* Live Preview for Providers Download Button */}
+        <div className="rounded-xl border border-border bg-background/70 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-muted-foreground">
+              Aperçu du bouton Providers Download
+            </span>
+            <button
+              type="button"
+              onClick={() => setDlPreviewStep(1)}
+              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              <RotateCcw className="size-3" />
+              <span>Réinitialiser le test</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (dlPreviewStep === 1) {
+                  setDlPreviewStep(2);
+                } else {
+                  toast.success('2e clic : le lien Providers Download s’ouvre directement !');
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent whitespace-nowrap"
+            >
+              <Download className="size-3.5 shrink-0 text-primary" />
+              <span>uqload</span>
+              <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
+                VFQ
+              </span>
+              <span className="tabular-nums">{dlPreviewStep === 1 ? '1/2' : '2/2'}</span>
+              <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+            </button>
+
+            {dlPreviewStep === 2 && draft.downloadSmartlink.url && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <ExternalLink className="size-3.5 text-primary" />
+                <span>
+                  Onglet pub ouvert discrètement : {draft.downloadSmartlink.url.slice(0, 48)}
+                </span>
+              </span>
+            )}
+          </div>
+
+          <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            {dlPreviewStep === 1 ? (
+              <>
+                <Info className="size-3.5 shrink-0 text-amber-400" />
+                <span>{draft.downloadSmartlink.noticeMessage}</span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
+                <span>
+                  Le 2e clic ouvre directement le lien du lecteur (uqload, playmogo, etc.).
                 </span>
               </>
             )}
