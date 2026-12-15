@@ -178,7 +178,7 @@ function ProviderDownloadLinkItem({
         target="_blank"
         rel="noopener noreferrer"
         onClick={handleClick}
-        className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left transition-colors hover:border-primary/70 hover:bg-accent"
+        className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left transition-colors hover:border-primary/70 hover:bg-accent"
       >
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <Download className="size-4 shrink-0 text-primary" />
@@ -209,7 +209,7 @@ function ProviderDownloadLinkItem({
       target="_blank"
       rel="noopener noreferrer"
       onClick={handleClick}
-      className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
+      className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
     >
       <Download className="size-3.5 shrink-0 text-primary" />
       <span className="capitalize">{dl.provider}</span>
@@ -886,7 +886,7 @@ export function DetailPage() {
                     void launchPlayer(defaultSeason, defaultEpisode);
                   })
                 }
-                className="inline-flex items-center gap-2 rounded-lg bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <Play className="size-4 fill-current" />
                 <span>
@@ -1041,7 +1041,7 @@ export function DetailPage() {
                             href={protectHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
+                            className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
                           >
                             <Download className="size-3.5 shrink-0 text-primary" />
                             <span>{dl.filename || 'Télécharger'}</span>
@@ -1067,7 +1067,7 @@ export function DetailPage() {
                               key={`locked-${dl.id}-${dl.filename}-${dl.quality}`}
                               type="button"
                               onClick={() => setLockedDownloadPrompt(dl)}
-                              className="inline-flex items-center gap-2 rounded-lg border border-amber-500/30 bg-background/80 px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-amber-400/70 hover:bg-amber-500/10"
+                              className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-amber-500/30 bg-background/80 px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-amber-400/70 hover:bg-amber-500/10"
                             >
                               <Lock className="size-3.5 shrink-0 text-amber-400" />
                               <span>{dl.filename || 'Télécharger'}</span>
@@ -1297,7 +1297,7 @@ export function DetailPage() {
                               });
                             }
                           }}
-                          className="flex min-w-0 flex-1 items-start gap-4 text-left disabled:cursor-not-allowed"
+                          className="flex min-w-0 flex-1 cursor-pointer items-start gap-4 text-left disabled:cursor-not-allowed"
                         >
                           <EpisodeStill
                             src={ep.still}
@@ -1353,7 +1353,7 @@ export function DetailPage() {
                                     void launchPlayer(ep.saison, ep.episode);
                                   })
                                 }
-                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-50 whitespace-nowrap"
+                                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                               >
                                 <Play className="size-3.5 fill-current text-primary" />
                                 <span>{smartlinkGate.step === '2/2' ? 'Prêt' : 'Lancer'}</span>
@@ -1374,7 +1374,7 @@ export function DetailPage() {
                                       : `Télécharger (${epTotalDownloadCount} lien${epTotalDownloadCount > 1 ? 's' : ''} disponible${epTotalDownloadCount > 1 ? 's' : ''})`
                                   }
                                   aria-label={`Télécharger S${String(ep.saison).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`}
-                                  className={`inline-flex size-8 items-center justify-center rounded-lg border transition-colors ${
+                                  className={`inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
                                     !epHasUnlockedDownload
                                       ? 'border-amber-500/35 bg-amber-500/10 text-amber-400 hover:border-amber-400/70 hover:bg-amber-500/20'
                                       : 'border-border bg-background text-primary hover:border-primary/60 hover:bg-primary/10'
@@ -1928,7 +1928,7 @@ export function DetailPage() {
                                 href={protectHref}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left transition-colors hover:border-primary/70 hover:bg-accent"
+                                className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left transition-colors hover:border-primary/70 hover:bg-accent"
                               >
                                 <div className="flex min-w-0 flex-1 items-center gap-3">
                                   <Download className="size-4 shrink-0 text-primary" />

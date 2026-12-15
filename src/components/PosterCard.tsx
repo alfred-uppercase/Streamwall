@@ -80,7 +80,7 @@ export const FavoriteButton = memo(
             e.stopPropagation();
             mutation.mutate();
           }}
-          className="inline-flex size-8 sm:size-9 items-center justify-center rounded-md sm:rounded-lg bg-background/85 text-foreground backdrop-blur transition-colors hover:bg-background focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex size-8 sm:size-9 cursor-pointer items-center justify-center rounded-md sm:rounded-lg bg-background/85 text-foreground backdrop-blur transition-all duration-150 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100 hover:bg-background focus-visible:outline-2 focus-visible:outline-ring"
         >
           <Heart className={`size-3.5 sm:size-4 ${saved ? 'fill-primary text-primary' : 'text-foreground'}`} />
         </button>
@@ -93,7 +93,7 @@ export const FavoriteButton = memo(
         disabled={mutation.isPending}
         aria-pressed={saved}
         onClick={() => mutation.mutate()}
-        className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent whitespace-nowrap shrink-0"
+        className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent whitespace-nowrap shrink-0"
       >
         <Heart className={`size-4 ${saved ? 'fill-primary text-primary' : ''}`} />
         <span>{saved ? 'Dans ma liste' : 'Ajouter à ma liste'}</span>

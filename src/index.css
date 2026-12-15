@@ -83,6 +83,11 @@
     font-family: var(--font-display);
     text-wrap: balance;
   }
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']),
+  a[href] {
+    cursor: pointer;
+  }
 }
 
 @keyframes progress-slide {
