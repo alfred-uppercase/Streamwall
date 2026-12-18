@@ -1558,3 +1558,77 @@ export interface CacheStatsResponse {
   scopes: CacheScopeStat[];
 }
 
+export interface BrandWordmarkSegment {
+  text: string;
+  accent: boolean;
+}
+
+/**
+ * Splits a brand logo string into plain vs primary-accent segments using safe
+ * separator syntax (`|` splits base|accent, or `[segment]` highlights bracketed parts).
+ */
+export function parseBrandWordmarkSegments(rawText: string): BrandWordmarkSegment[] {
+  const input = String(rawText ?? '').trim();
+  if (!input) {
+    return [
+      { text: 'Stream', accent: false },
+      { text: 'Wall', accent: true },
+    ];
+  }
+
+  // 1. Bracket syntax: e.g. "Mon[Ciné]" or "Super[Stream]TV"
+  if (/\[[^\]]+\]/.test(input)) {
+    const out: BrandWordmarkSegment[] = [];
+    const re = /\[([^\]]+)\]/g;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(input)) !== null) {
+      if (match.index > lastIndex) {
+        const plain = input.slice(lastIndex, match.index).replace(/\|/g, '');
+        if (plain) out.push({ text: plain, accent: false });
+      }
+      const accented = match[1].replace(/\|/g, '');
+      if (accented) out.push({ text: accented, accent: true });
+      lastIndex = re.lastIndex;
+    }
+    if (lastIndex < input.length) {
+      const tail = input.slice(lastIndex).replace(/\|/g, '');
+      if (tail) out.push({ text: tail, accent: false });
+    }
+    return out.length > 0 ? out : [{ text: input, accent: false }];
+  }
+
+  // 2. Pipe delimiter syntax: e.g. "Stream|Wall", "Mon|Ciné", "Koro|Toko"
+  const pipeIndex = input.indexOf('|');
+  if (pipeIndex !== -1) {
+    const before = input.slice(0, pipeIndex);
+    const after = input.slice(pipeIndex + 1).replace(/\|/g, '');
+    const out: BrandWordmarkSegment[] = [];
+    if (before) out.push({ text: before, accent: false });
+    if (after) out.push({ text: after, accent: true });
+    return out.length > 0 ? out : [{ text: input.replace(/\|/g, ''), accent: false }];
+  }
+
+  // 3. Built-in default StreamWall dual-tone fallback
+  if (input === 'StreamWall') {
+    return [
+      { text: 'Stream', accent: false },
+      { text: 'Wall', accent: true },
+    ];
+  }
+  if (input === 'Streamwall') {
+    return [
+      { text: 'Stream', accent: false },
+      { text: 'wall', accent: true },
+    ];
+  }
+
+  return [{ text: input, accent: false }];
+}
+
+export function stripBrandWordmarkTags(rawText: string): string {
+  return parseBrandWordmarkSegments(rawText)
+    .map((s) => s.text)
+    .join('');
+}
+

@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useSiteConfig } from '../lib/siteConfig';
-import type { SiteLogoMode } from '../shared/types';
+import {
+  parseBrandWordmarkSegments,
+  stripBrandWordmarkTags,
+  type SiteLogoMode,
+} from '../shared/types';
 
 export const LOGO_HEIGHT_CLASS_MAP: Record<number, string> = {
   24: 'h-6',
@@ -31,21 +35,16 @@ export function resolveLogoHeightClass(height?: number): string {
 }
 
 function renderBrandWordmark(text: string) {
-  if (text === 'StreamWall') {
-    return (
-      <>
-        Stream<span className="text-primary">Wall</span>
-      </>
-    );
-  }
-  if (text === 'Streamwall') {
-    return (
-      <>
-        Stream<span className="text-primary">wall</span>
-      </>
-    );
-  }
-  return text;
+  const segments = parseBrandWordmarkSegments(text);
+  return segments.map((seg, idx) =>
+    seg.accent ? (
+      <span key={idx} className="text-primary">
+        {seg.text}
+      </span>
+    ) : (
+      <span key={idx}>{seg.text}</span>
+    )
+  );
 }
 
 export function BrandLogo({
@@ -77,7 +76,7 @@ export function BrandLogo({
     return (
       <img
         src={resolvedUrl}
-        alt={resolvedText}
+        alt={stripBrandWordmarkTags(resolvedText)}
         onError={() => setImgFailed(true)}
         className={`${heightClass} w-auto max-w-[180px] sm:max-w-[240px] object-contain shrink-0`}
       />

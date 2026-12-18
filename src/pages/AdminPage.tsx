@@ -1922,19 +1922,37 @@ export function AdminPage() {
                   <div className="grid gap-3 md:grid-cols-2">
                     <label className="block text-xs">
                       <span className="mb-1.5 block font-medium text-foreground">
-                        Texte du logo affiché
+                        Texte du logo affiché (bicolore avec <code className="rounded bg-card px-1 py-0.5 text-primary">|</code> ou <code className="rounded bg-card px-1 py-0.5 text-primary">[…]</code>)
                       </span>
-                      <input
-                        maxLength={60}
-                        value={logoTextInput}
-                        onChange={(e) => setLogoTextInput(e.target.value)}
-                        placeholder="StreamWall"
-                        className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 text-sm font-semibold text-foreground focus:border-primary focus:outline-none"
-                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          maxLength={60}
+                          value={logoTextInput}
+                          onChange={(e) => setLogoTextInput(e.target.value)}
+                          placeholder="Stream|Wall"
+                          className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 text-sm font-semibold text-foreground focus:border-primary focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          title="Ajouter le séparateur bicolore |"
+                          onClick={() => {
+                            const val = logoTextInput.trim();
+                            if (!val.includes('|') && !val.includes('[')) {
+                              const mid = Math.max(1, Math.floor(val.length / 2));
+                              setLogoTextInput(
+                                val ? `${val.slice(0, mid)}|${val.slice(mid)}` : 'Stream|Wall'
+                              );
+                            }
+                          }}
+                          className="inline-flex h-10 shrink-0 items-center rounded-lg border border-border bg-background px-3 text-xs font-semibold text-primary hover:bg-accent cursor-pointer"
+                        >
+                          Séparer |
+                        </button>
+                      </div>
                     </label>
                     <div className="flex items-end">
                       <p className="text-xs text-muted-foreground">
-                        Laissez <span className="font-semibold text-foreground">StreamWall</span> pour conserver l’accent bicolore, ou saisissez le nom de votre choix (ex. <span className="font-semibold text-foreground">MonCiné</span>).
+                        Utilisez <span className="font-mono font-semibold text-foreground">|</span> pour séparer les 2 couleurs (ex. <span className="font-mono font-semibold text-foreground">Mon|Ciné</span>) ou encadrez une partie avec <span className="font-mono font-semibold text-foreground">[…]</span> (ex. <span className="font-mono font-semibold text-foreground">Super[Ciné]HD</span>).
                       </p>
                     </div>
                   </div>

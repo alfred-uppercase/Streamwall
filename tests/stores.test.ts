@@ -2586,5 +2586,30 @@ test('Analytics download store separates link_protect vs providers, filters bots
   assert.equal(serieEntry.linkProtectClicks, 0);
 });
 
+test('Brand wordmark parser supports pipe and bracket separator tags for dual-color rendering', async () => {
+  const { parseBrandWordmarkSegments, stripBrandWordmarkTags } = await import(
+    '../src/shared/types.ts'
+  );
+
+  assert.deepEqual(parseBrandWordmarkSegments('StreamWall'), [
+    { text: 'Stream', accent: false },
+    { text: 'Wall', accent: true },
+  ]);
+
+  assert.deepEqual(parseBrandWordmarkSegments('Mon|Ciné'), [
+    { text: 'Mon', accent: false },
+    { text: 'Ciné', accent: true },
+  ]);
+
+  assert.deepEqual(parseBrandWordmarkSegments('Super[Ciné]HD'), [
+    { text: 'Super', accent: false },
+    { text: 'Ciné', accent: true },
+    { text: 'HD', accent: false },
+  ]);
+
+  assert.equal(stripBrandWordmarkTags('Mon|Ciné'), 'MonCiné');
+  assert.equal(stripBrandWordmarkTags('Super[Ciné]HD'), 'SuperCinéHD');
+});
+
 
 
