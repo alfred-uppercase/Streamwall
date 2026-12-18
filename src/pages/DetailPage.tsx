@@ -151,12 +151,14 @@ function ProviderDownloadLinkItem({
   variant,
   onArmed,
   onCleared,
+  onTrackDownload,
 }: {
   dl: ProviderDownloadLink;
   linkKey: string;
   variant: 'wrap' | 'stack';
   onArmed: (key: string, label: string) => void;
   onCleared: (key: string) => void;
+  onTrackDownload?: (provider: string) => void;
 }) {
   const gate = useDownloadSmartlinkGate(linkKey);
 
@@ -169,6 +171,7 @@ function ProviderDownloadLinkItem({
     }
     gate.handleWatchAttempt(() => {});
     onCleared(linkKey);
+    onTrackDownload?.(dl.provider);
   };
 
   if (variant === 'stack') {
@@ -228,10 +231,12 @@ function ProviderDownloadList({
   links,
   keyPrefix,
   variant,
+  onTrackDownload,
 }: {
   links: ProviderDownloadLink[];
   keyPrefix: string;
   variant: 'wrap' | 'stack';
+  onTrackDownload?: (provider: string) => void;
 }) {
   const { smartlinkActive, smartlink } = useDownloadSmartlinkGate(`${keyPrefix}:meta`);
   const [armedProvider, setArmedProvider] = useState<{ key: string; label: string } | null>(null);
@@ -272,6 +277,7 @@ function ProviderDownloadList({
               onCleared={(key) =>
                 setArmedProvider((prev) => (prev?.key === key ? null : prev))
               }
+              onTrackDownload={onTrackDownload}
             />
           );
         })}
@@ -1034,7 +1040,13 @@ export function DetailPage() {
                     <div className="flex flex-wrap gap-2.5">
                       {detailData.downloads!.map((dl) => {
                         if (!dl.protectToken) return null;
-                        const protectHref = `/linprotect/${encodeURIComponent(dl.protectToken)}`;
+                        const metaQs = new URLSearchParams({
+                          mt: type,
+                          mid: id,
+                          mtitle: item.titre,
+                          ...(item.poster ? { mposter: item.poster } : {}),
+                        }).toString();
+                        const protectHref = `/linprotect/${encodeURIComponent(dl.protectToken)}?${metaQs}`;
                         return (
                           <a
                             key={`${dl.id}-${dl.filename}-${dl.quality}`}
@@ -1165,6 +1177,16 @@ export function DetailPage() {
                     links={providerDownloads}
                     keyPrefix={`dl:${type}:${id}`}
                     variant="wrap"
+                    onTrackDownload={(provider) =>
+                      api.recordDownloadEvent({
+                        channel: 'providers',
+                        provider,
+                        itemType: type,
+                        itemId: id,
+                        title: item.titre,
+                        poster: item.poster,
+                      })
+                    }
                   />
                 </div>
               )}
@@ -1921,7 +1943,13 @@ export function DetailPage() {
                         <div className="space-y-2">
                           {modalAvailability.downloads.map((dl) => {
                             if (!dl.protectToken) return null;
-                            const protectHref = `/linprotect/${encodeURIComponent(dl.protectToken)}`;
+                            const metaQs = new URLSearchParams({
+                              mt: type,
+                              mid: id,
+                              mtitle: item.titre,
+                              ...(item.poster ? { mposter: item.poster } : {}),
+                            }).toString();
+                            const protectHref = `/linprotect/${encodeURIComponent(dl.protectToken)}?${metaQs}`;
                             return (
                               <a
                                 key={`ep-dl-${dl.id}-${dl.filename}-${dl.quality}-${dl.lang ?? ''}`}
@@ -2058,6 +2086,16 @@ export function DetailPage() {
                         links={modalProviders}
                         keyPrefix={`dl:${type}:${id}:s${episodeDownloadModal.episode.saison}e${episodeDownloadModal.episode.episode}`}
                         variant="stack"
+                        onTrackDownload={(provider) =>
+                          api.recordDownloadEvent({
+                            channel: 'providers',
+                            provider,
+                            itemType: type,
+                            itemId: id,
+                            title: item.titre,
+                            poster: item.poster,
+                          })
+                        }
                       />
                     </div>
                   )}

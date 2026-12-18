@@ -1,18 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ThemedSelect } from './ThemedSelect';
 import {
+  AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   Film,
   Flag,
+  Mail,
   Sparkles,
   ThumbsUp,
   Trash2,
   Tv,
-  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
@@ -20,9 +23,30 @@ import type {
   BrokenReportStatus,
   ContentRequestRecord,
   ContentRequestStatus,
+  StatusEmailNotificationsConfig,
 } from '../shared/types';
 import { getContentDetailPath, getContentTypeLabel, TYPE_LABELS } from '../shared/types';
 import { api } from '../lib/client';
+
+const DEFAULT_STATUS_NOTIFS: StatusEmailNotificationsConfig = {
+  requestsEnabled: true,
+  requestStatuses: ['in_progress', 'added', 'rejected'],
+  reportsEnabled: true,
+  reportStatuses: ['resolved', 'rejected'],
+};
+
+const REQUEST_STATUS_OPTIONS: Array<{ value: ContentRequestStatus; label: string }> = [
+  { value: 'pending', label: 'À la création (En attente)' },
+  { value: 'in_progress', label: 'En cours d’ajout' },
+  { value: 'added', label: 'Ajouté au catalogue' },
+  { value: 'rejected', label: 'Non disponible' },
+];
+
+const REPORT_STATUS_OPTIONS: Array<{ value: BrokenReportStatus; label: string }> = [
+  { value: 'pending', label: 'À la création (En attente)' },
+  { value: 'resolved', label: 'Corrigé / Résolu' },
+  { value: 'rejected', label: 'Rejeté / Fermé' },
+];
 
 function ReportRow({
   report,
@@ -247,11 +271,59 @@ function RequestRow({
 export function AdminRequestsTab() {
   const queryClient = useQueryClient();
   const [subTab, setSubTab] = useState<'reports' | 'requests'>('reports');
+  const [emailConfigOpen, setEmailConfigOpen] = useState(false);
 
   const query = useQuery({
     queryKey: ['admin-requests'],
     queryFn: () => api.adminRequests(),
   });
+
+  const settingsQuery = useQuery({
+    queryKey: ['admin-settings'],
+    queryFn: () => api.adminSettings(),
+  });
+
+  const serverStatusNotifs = settingsQuery.data?.smtp?.statusNotifications;
+  const [emailDraft, setEmailDraft] = useState<StatusEmailNotificationsConfig>(DEFAULT_STATUS_NOTIFS);
+
+  useEffect(() => {
+    if (serverStatusNotifs) {
+      setEmailDraft({
+        requestsEnabled: serverStatusNotifs.requestsEnabled,
+        requestStatuses: [...serverStatusNotifs.requestStatuses],
+        reportsEnabled: serverStatusNotifs.reportsEnabled,
+        reportStatuses: [...serverStatusNotifs.reportStatuses],
+      });
+    }
+  }, [serverStatusNotifs]);
+
+  const saveEmailNotifsMutation = useMutation({
+    mutationFn: (cfg: StatusEmailNotificationsConfig) =>
+      api.adminSaveSmtp({ statusNotifications: cfg }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
+      toast.success('Paramètres d’emails de statut enregistrés');
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Erreur'),
+  });
+
+  const toggleRequestStatus = (st: ContentRequestStatus) => {
+    setEmailDraft((prev) => ({
+      ...prev,
+      requestStatuses: prev.requestStatuses.includes(st)
+        ? prev.requestStatuses.filter((item) => item !== st)
+        : [...prev.requestStatuses, st],
+    }));
+  };
+
+  const toggleReportStatus = (st: BrokenReportStatus) => {
+    setEmailDraft((prev) => ({
+      ...prev,
+      reportStatuses: prev.reportStatuses.includes(st)
+        ? prev.reportStatuses.filter((item) => item !== st)
+        : [...prev.reportStatuses, st],
+    }));
+  };
 
   const updateReportMutation = useMutation({
     mutationFn: ({
@@ -356,6 +428,150 @@ export function AdminRequestsTab() {
           </p>
         </div>
       </div>
+
+      {/* Configurable status email notifications */}
+      <section className="rounded-xl border border-border bg-card">
+        <button
+          type="button"
+          onClick={() => setEmailConfigOpen((v) => !v)}
+          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/30 rounded-xl"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-background text-primary">
+              <Mail className="size-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-foreground">
+                Emails de statut aux membres
+              </p>
+              <p className="truncate text-xs text-muted-foreground">
+                Demandes : {emailDraft.requestsEnabled ? `${emailDraft.requestStatuses.length} statut(s) actif(s)` : 'Désactivé'} · Signalements : {emailDraft.reportsEnabled ? `${emailDraft.reportStatuses.length} statut(s) actif(s)` : 'Désactivé'}
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <span>{emailConfigOpen ? 'Masquer' : 'Configurer'}</span>
+            {emailConfigOpen ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+          </span>
+        </button>
+
+        {emailConfigOpen && (
+          <div className="space-y-4 border-t border-border px-4 py-4">
+            {!settingsQuery.data?.smtp?.enabled && (
+              <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-foreground">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" />
+                <span>
+                  L’envoi d’emails est actuellement inactif. Activez votre passerelle (Brevo, Resend ou SMTP) dans l’onglet <strong>Emails &amp; Logs</strong> pour que ces emails soient délivrés.
+                </span>
+              </div>
+            )}
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              {/* Requests email settings */}
+              <div className="space-y-3 rounded-lg border border-border bg-background/60 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    Demandes de titres
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={emailDraft.requestsEnabled}
+                      onChange={(e) =>
+                        setEmailDraft((prev) => ({
+                          ...prev,
+                          requestsEnabled: e.target.checked,
+                        }))
+                      }
+                      className="size-4 accent-primary cursor-pointer"
+                    />
+                    <span>{emailDraft.requestsEnabled ? 'Activé' : 'Désactivé'}</span>
+                  </label>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {REQUEST_STATUS_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.value}
+                      className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-2 text-xs transition-colors ${
+                        emailDraft.requestsEnabled
+                          ? 'border-border bg-card text-foreground hover:border-primary/60'
+                          : 'border-border/50 bg-card/40 text-muted-foreground opacity-60'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!emailDraft.requestsEnabled}
+                        checked={emailDraft.requestStatuses.includes(opt.value)}
+                        onChange={() => toggleRequestStatus(opt.value)}
+                        className="size-3.5 accent-primary cursor-pointer"
+                      />
+                      <span className="truncate">{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Reports email settings */}
+              <div className="space-y-3 rounded-lg border border-border bg-background/60 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    Signalements lecteurs
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={emailDraft.reportsEnabled}
+                      onChange={(e) =>
+                        setEmailDraft((prev) => ({
+                          ...prev,
+                          reportsEnabled: e.target.checked,
+                        }))
+                      }
+                      className="size-4 accent-primary cursor-pointer"
+                    />
+                    <span>{emailDraft.reportsEnabled ? 'Activé' : 'Désactivé'}</span>
+                  </label>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {REPORT_STATUS_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.value}
+                      className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-2 text-xs transition-colors ${
+                        emailDraft.reportsEnabled
+                          ? 'border-border bg-card text-foreground hover:border-primary/60'
+                          : 'border-border/50 bg-card/40 text-muted-foreground opacity-60'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!emailDraft.reportsEnabled}
+                        checked={emailDraft.reportStatuses.includes(opt.value)}
+                        onChange={() => toggleReportStatus(opt.value)}
+                        className="size-3.5 accent-primary cursor-pointer"
+                      />
+                      <span className="truncate">{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <p className="text-[11px] text-muted-foreground">
+                Les textes et couleurs de ces emails se personnalisent dans <strong>Emails &amp; Logs → Templates</strong> (<em>Statut demande de titre</em> et <em>Statut signalement lecteur</em>).
+              </p>
+              <button
+                type="button"
+                disabled={saveEmailNotifsMutation.isPending}
+                onClick={() => saveEmailNotifsMutation.mutate(emailDraft)}
+                className="h-9 cursor-pointer rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {saveEmailNotifsMutation.isPending ? 'Enregistrement…' : 'Enregistrer ces règles'}
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
 
       <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
         <button

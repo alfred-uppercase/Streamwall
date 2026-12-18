@@ -5079,5 +5079,607 @@ test('Admin downloadSmartlink config validates URLs and enforces audience target
   }
 });
 
+test('All BO parameter save endpoints succeed cleanly without hanging/5xx and malformed JSON returns 400/413 instead of 500/dropped socket', async () => {
+  const { createDefaultAdsConfig, updateAdsConfig } = await import('../src/server/adsStore.ts');
+  const { createDefaultTvConfig, updateTvAdminConfig, clearTvCache } = await import(
+    '../src/server/tvStore.ts'
+  );
+  const { resetSiteNavigation } = await import('../src/server/customModulesStore.ts');
+
+  const adminLogin = await fetch(`${baseUrl}/api/auth/demo-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'admin' }),
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${adminAuth.token}`,
+  };
+
+  // Malformed JSON should return 400 (never drop socket / 500)
+  const malformedRes = await fetch(`${baseUrl}/api/admin/settings/site`, {
+    method: 'PUT',
+    headers,
+    body: '{"siteName": ',
+  });
+  assert.equal(malformedRes.status, 400);
+  const malformedJson = (await malformedRes.json()) as { error?: string };
+  assert.ok(malformedJson.error);
+
+  // Oversized JSON (> 4mb) should return 413 cleanly
+  const hugePayload = JSON.stringify({ siteName: 'A', pad: 'x'.repeat(4_500_000) });
+  const largeRes = await fetch(`${baseUrl}/api/admin/settings/site`, {
+    method: 'PUT',
+    headers,
+    body: hugePayload,
+  });
+  assert.equal(largeRes.status, 413);
+
+  try {
+    // Non-blocking PUT /api/admin/tv even when upstream IPTV network fails/errors
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (target.startsWith('https://iptv-org.github.io/')) {
+        throw new Error('Simulated upstream outage');
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const started = Date.now();
+      const tvSaveRes = await realFetch(`${baseUrl}/api/admin/tv`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          enabled: true,
+          menuLabel: 'TV Test',
+          defaultCountry: 'FR',
+          sourceMode: 'iptv_org',
+          hideNsfw: true,
+          allowGuestAccess: true,
+          allowStreamProxy: true,
+          syncMenu: true,
+        }),
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(tvSaveRes.status, 200);
+      assert.ok(elapsed < 2000, `PUT /api/admin/tv should be non-blocking (took ${elapsed}ms)`);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    // Core BO parameter save endpoints
+    const saves: Array<{ method: 'PUT' | 'POST'; path: string; body: unknown }> = [
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/site',
+        body: { siteName: 'StreamWall', faviconUrl: '/favicon.ico', showTopWeekPlays: true },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/runtime-mode',
+        body: { runtimeMode: 'debug', inspectRedirectUrl: 'https://www.google.com' },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/origin',
+        body: { origin: 'https://streamwall.behoririka.mg' },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/core-apis',
+        body: {
+          catalogueApiUrl: '/api/korotoko.php',
+          sliderApiUrl: '/api/api_slider.php',
+          detailApiUrl: '/details_api.php',
+        },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/embed-provider',
+        body: { embedProvider: 'https://streamwall.behoririka.mg/' },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/tmdb',
+        body: { tmdbApiKey: 'abc1234567890def' },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/players',
+        body: {
+          player_guest_film: '/film/{id}',
+          player_member_film: '/film/{id}',
+          player_pro_film: '/film/{id}',
+          player_guest_serie: '/tvs/{id}/{s}/{e}',
+          player_member_serie: '/tvs/{id}/{s}/{e}',
+          player_pro_serie: '/tvs/{id}/{s}/{e}',
+        },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/film-download',
+        body: {
+          apiUrl: 'https://streamwall.behoririka.mg/api/api_f.php',
+          message: 'Réservé aux membres Pro.',
+        },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/settings/smtp',
+        body: {
+          provider: 'smtp',
+          enabled: false,
+          host: 'smtp.example.com',
+          port: 587,
+          secure: false,
+          fromName: 'StreamWall',
+          fromEmail: 'noreply@example.com',
+          requireSignupConfirmation: false,
+        },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/notifications/guest-player-notice',
+        body: {
+          enabled: false,
+          message: 'Connectez-vous pour plus de lecteurs',
+          ctaLabel: 'Connexion',
+          ctaPath: '/auth',
+        },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/ads',
+        body: {
+          enabled: false,
+          excludeAdminRoutes: true,
+          audience: 'guests_and_free',
+          smartlink: { enabled: false, url: '' },
+          downloadSmartlink: { enabled: false, url: '' },
+        },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/billing/config',
+        body: {
+          cryptoGateEnabled: false,
+          cryptoPayrEnabled: false,
+          manualPaymentEnabled: true,
+          defaultCurrency: 'EUR',
+        },
+      },
+      {
+        method: 'PUT',
+        path: '/api/admin/privacy',
+        body: {
+          title: 'Confidentialité & Sécurité',
+          subtitle: 'Politique de protection des données',
+        },
+      },
+    ];
+
+    for (const s of saves) {
+      const r = await fetch(`${baseUrl}${s.path}`, {
+        method: s.method,
+        headers,
+        body: JSON.stringify(s.body),
+      });
+      assert.equal(r.status, 200, `Expected 200 on ${s.method} ${s.path}, got ${r.status}`);
+    }
+  } finally {
+    updateAdsConfig(createDefaultAdsConfig());
+    updateTvAdminConfig(createDefaultTvConfig());
+    resetSiteNavigation();
+    clearTvCache();
+    restoreSeededDbForTest();
+  }
+});
+
+test('Admin Brevo verification endpoint validates admin auth and inspects senders/domains', async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    // 1. Unauthenticated request is rejected
+    const unauth = await fetch(`${baseUrl}/api/admin/settings/smtp/brevo-verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ brevoApiKey: 'xkeysib-test', fromEmail: 'noreply@example.com' }),
+    });
+    assert.equal(unauth.status, 403);
+
+    // 2. Admin diagnostic call with mocked Brevo upstream
+    const loginRes = await fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = (await loginRes.json()) as { token: string };
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://api.brevo.com/v3/senders') {
+        return new Response(
+          JSON.stringify({
+            senders: [{ id: 1, name: 'Streamwall', email: 'owner@gmail.com', active: true }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === 'https://api.brevo.com/v3/senders/domains') {
+        return new Response(JSON.stringify({ domains: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === 'https://api.brevo.com/v3/account') {
+        return new Response(JSON.stringify({ email: 'owner@gmail.com' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+
+    const badSenderRes = await realFetch(`${baseUrl}/api/admin/settings/smtp/brevo-verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        brevoApiKey: 'xkeysib-integration-unit-key',
+        fromEmail: 'noreply@unverified.cc',
+      }),
+    });
+    assert.equal(badSenderRes.status, 200);
+    const badJson = (await badSenderRes.json()) as {
+      ok: boolean;
+      keyValid: boolean;
+      senderValid: boolean;
+      activeSenders: Array<{ email: string }>;
+    };
+    assert.equal(badJson.keyValid, true);
+    assert.equal(badJson.senderValid, false);
+    assert.equal(badJson.ok, false);
+    assert.equal(badJson.activeSenders[0]?.email, 'owner@gmail.com');
+
+    const okSenderRes = await realFetch(`${baseUrl}/api/admin/settings/smtp/brevo-verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        brevoApiKey: 'xkeysib-integration-unit-key',
+        fromEmail: 'owner@gmail.com',
+      }),
+    });
+    assert.equal(okSenderRes.status, 200);
+    const okJson = (await okSenderRes.json()) as { ok: boolean; senderValid: boolean };
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.senderValid, true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('Requests and broken reports send status emails according to admin config', async () => {
+  const { getAdminSmtpStatus, updateAdminSmtpConfig } = await import('../src/server/mailer.ts');
+  const { resetRateLimitsForTest } = await import('../src/server/security.ts');
+  resetRateLimitsForTest();
+  const prevSmtp = getAdminSmtpStatus();
+  const realFetch = globalThis.fetch;
+  const sentEmails: Array<{ to: string[]; subject: string; html: string }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === 'https://api.resend.com/emails') {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as {
+        to?: string[];
+        subject?: string;
+        html?: string;
+      };
+      sentEmails.push({
+        to: payload.to ?? [],
+        subject: payload.subject ?? '',
+        html: payload.html ?? '',
+      });
+      return new Response(JSON.stringify({ id: `req-status-mail-${sentEmails.length}` }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const adminLogin = await realFetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminAuth = (await adminLogin.json()) as { token: string };
+
+    const memberLogin = await realFetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(memberLogin.status, 200);
+    const memberAuth = (await memberLogin.json()) as {
+      token: string;
+      user: { email: string };
+    };
+
+    // Configure Resend + statusNotifications via Admin API
+    const saveSmtpRes = await realFetch(`${baseUrl}/api/admin/settings/smtp`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        provider: 'resend',
+        enabled: true,
+        resendApiKey: 're_integration_status_test',
+        fromEmail: 'noreply@example.com',
+        fromName: 'StreamWall',
+        statusNotifications: {
+          requestsEnabled: true,
+          requestStatuses: ['in_progress', 'added'],
+          reportsEnabled: true,
+          reportStatuses: ['resolved'],
+        },
+      }),
+    });
+    assert.equal(saveSmtpRes.status, 200);
+    const saveSmtpJson = (await saveSmtpRes.json()) as {
+      smtp: {
+        statusNotifications?: {
+          requestsEnabled: boolean;
+          requestStatuses: string[];
+          reportsEnabled: boolean;
+          reportStatuses: string[];
+        };
+      };
+    };
+    assert.deepEqual(saveSmtpJson.smtp.statusNotifications, {
+      requestsEnabled: true,
+      requestStatuses: ['in_progress', 'added'],
+      reportsEnabled: true,
+      reportStatuses: ['resolved'],
+    });
+
+    // Member creates a content request (initial status = 'pending' -> should NOT send email)
+    const createReqRes = await realFetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberAuth.token}`,
+      },
+      body: JSON.stringify({
+        mediaType: 'movie',
+        title: `Test Email Film ${Date.now()}`,
+        year: 2025,
+      }),
+    });
+    assert.equal(createReqRes.status, 200);
+    const { request: createdReq } = (await createReqRes.json()) as { request: { id: string } };
+
+    // Member submits a broken report (initial status = 'pending' -> should NOT send email)
+    const createRepRes = await realFetch(`${baseUrl}/api/reports/broken`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberAuth.token}`,
+      },
+      body: JSON.stringify({
+        itemType: 'film',
+        itemId: '9524',
+        itemTitle: 'Film Test Signalement',
+        reason: 'Lecteur HS',
+      }),
+    });
+    assert.equal(createRepRes.status, 200);
+    const { report: createdRep } = (await createRepRes.json()) as { report: { id: string } };
+
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(sentEmails.length, 0);
+
+    // Admin updates request -> 'in_progress' (enabled -> sends 1 email)
+    const updReqRes = await realFetch(`${baseUrl}/api/admin/requests/${createdReq.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ status: 'in_progress', adminNote: 'Encodage en cours' }),
+    });
+    assert.equal(updReqRes.status, 200);
+
+    // Admin updates report -> 'rejected' (excluded -> sends 0 email)
+    const rejRepRes = await realFetch(`${baseUrl}/api/admin/reports/${createdRep.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ status: 'rejected', adminNote: 'Lien vérifié OK' }),
+    });
+    assert.equal(rejRepRes.status, 200);
+
+    // Admin updates report -> 'resolved' (enabled -> sends 2nd email)
+    const resRepRes = await realFetch(`${baseUrl}/api/admin/reports/${createdRep.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ status: 'resolved', adminNote: 'Lien réparé' }),
+    });
+    assert.equal(resRepRes.status, 200);
+
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(sentEmails.length, 2);
+    assert.ok(sentEmails[0].to.includes(memberAuth.user.email));
+    assert.ok(sentEmails[0].html.includes('En cours d’ajout'));
+    assert.ok(sentEmails[1].to.includes(memberAuth.user.email));
+    assert.ok(sentEmails[1].html.includes('Corrigé / Résolu'));
+  } finally {
+    globalThis.fetch = realFetch;
+    updateAdminSmtpConfig({
+      provider: prevSmtp.provider,
+      enabled: prevSmtp.enabled,
+      fromName: prevSmtp.fromName,
+      fromEmail: prevSmtp.fromEmail,
+      clearResendApiKey: true,
+      statusNotifications: prevSmtp.statusNotifications,
+    });
+    restoreSeededDbForTest();
+  }
+});
+
+test('Download analytics tracks providers and Link Protect unlock without admin leaks', async () => {
+  const { encryptProtectedLink } = await import('../src/server/linkProtectService.ts');
+  const { resetRateLimitsForTest } = await import('../src/server/security.ts');
+  resetRateLimitsForTest();
+
+  try {
+    const adminLogin = await fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminAuth = (await adminLogin.json()) as { token: string };
+
+    const memberLogin = await fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(memberLogin.status, 200);
+    const memberAuth = (await memberLogin.json()) as { token: string };
+
+    // Non-admin cannot read download analytics report
+    const forbidden = await fetch(`${baseUrl}/api/admin/analytics/downloads?period=today`, {
+      headers: { Authorization: `Bearer ${memberAuth.token}` },
+    });
+    assert.equal(forbidden.status, 403);
+
+    const beforeRes = await fetch(`${baseUrl}/api/admin/analytics/downloads?period=today`, {
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    });
+    assert.equal(beforeRes.status, 200);
+    const before = (await beforeRes.json()) as {
+      totalClicks: number;
+      linkProtectClicks: number;
+      providerClicks: number;
+    };
+
+    const uniqueFilmId = String(980000 + (Date.now() % 10000));
+
+    // 1. Provider download tracked by member (2 clicks, same user -> 1 unique person for providers)
+    for (const provider of ['uqload', 'playmogo']) {
+      const trackRes = await fetch(`${baseUrl}/api/analytics/download`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${memberAuth.token}`,
+        },
+        body: JSON.stringify({
+          channel: 'providers',
+          provider,
+          itemType: 'film',
+          itemId: uniqueFilmId,
+          title: 'Film Telechargement Test',
+        }),
+      });
+      assert.equal(trackRes.status, 200);
+    }
+
+    // 2. Link Protect real CAPTCHA unlock tracked server-side as 'link_protect' by admin
+    const protectedToken = encryptProtectedLink({
+      url: 'https://1fichier.com/?testdownload123',
+      filename: 'Film.Telechargement.Test.1080p.mkv',
+      quality: '1080p',
+      filmId: Number(uniqueFilmId),
+    });
+    assert.ok(protectedToken);
+
+    const inspectRes = await fetch(
+      `${baseUrl}/api/linprotect/inspect?token=${encodeURIComponent(protectedToken)}`,
+      { headers: { Authorization: `Bearer ${adminAuth.token}` } }
+    );
+    assert.equal(inspectRes.status, 200);
+    const inspectJson = (await inspectRes.json()) as {
+      challenge: { captchaToken: string };
+    };
+    const captchaAnswer = peekCaptchaAnswerForTest(inspectJson.challenge.captchaToken);
+    assert.ok(captchaAnswer);
+
+    const unlockRes = await fetch(`${baseUrl}/api/linprotect/unlock`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        token: protectedToken,
+        humanChecked: true,
+        captchaToken: inspectJson.challenge.captchaToken,
+        captchaAnswer,
+        meta: {
+          itemType: 'film',
+          itemId: uniqueFilmId,
+          title: 'Film Telechargement Test',
+        },
+      }),
+    });
+    assert.equal(unlockRes.status, 200);
+
+    const afterRes = await fetch(`${baseUrl}/api/admin/analytics/downloads?period=today`, {
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    });
+    assert.equal(afterRes.status, 200);
+    const after = (await afterRes.json()) as {
+      totalClicks: number;
+      linkProtectClicks: number;
+      providerClicks: number;
+      topItems: Array<{
+        itemId: string;
+        totalClicks: number;
+        linkProtectClicks: number;
+        providerClicks: number;
+        uniqueDownloaders: number;
+        providersBreakdown: Record<string, number>;
+      }>;
+    };
+
+    assert.equal(after.totalClicks - before.totalClicks, 3);
+    assert.equal(after.linkProtectClicks - before.linkProtectClicks, 1);
+    assert.equal(after.providerClicks - before.providerClicks, 2);
+
+    const item = after.topItems.find((i) => i.itemId === uniqueFilmId);
+    assert.ok(item);
+    assert.equal(item.totalClicks, 3);
+    assert.equal(item.linkProtectClicks, 1);
+    assert.equal(item.providerClicks, 2);
+    assert.equal(item.uniqueDownloaders, 2);
+    assert.equal(item.providersBreakdown.uqload, 1);
+    assert.equal(item.providersBreakdown.playmogo, 1);
+  } finally {
+    restoreSeededDbForTest();
+  }
+});
+
+
+
 
 

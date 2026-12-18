@@ -17,6 +17,7 @@ const sqlite = new DatabaseSync(SQLITE_FILE);
 sqlite.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = NORMAL;
+  PRAGMA busy_timeout = 5000;
   PRAGMA foreign_keys = ON;
 
   CREATE TABLE IF NOT EXISTS kv_modules (
@@ -156,6 +157,15 @@ sqlite.exec(`
     items_json TEXT NOT NULL DEFAULT '{}',
     updated_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS download_report_daily (
+    day TEXT PRIMARY KEY,
+    total_clicks INTEGER NOT NULL DEFAULT 0,
+    link_protect_clicks INTEGER NOT NULL DEFAULT 0,
+    provider_clicks INTEGER NOT NULL DEFAULT 0,
+    items_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+  );
 `);
 
 const selectModuleStmt = sqlite.prepare(
@@ -261,8 +271,8 @@ export function writeModuleSnapshot<T>(moduleKey: string, value: T): void {
     const now = new Date().toISOString();
     upsertModuleStmt.run(moduleKey, payload, now);
     scheduleSupabaseMirror(moduleKey, payload);
-  } catch {
-    // Non-fatal
+  } catch (err) {
+    console.error(`[persistentDb] writeModuleSnapshot(${moduleKey}) failed:`, err);
   }
 }
 

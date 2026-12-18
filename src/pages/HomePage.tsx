@@ -220,12 +220,12 @@ function ContinueWatchingSection({ items }: { items: WatchProgress[] }) {
           Voir l’historique
         </Link>
       </div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
         {recentSix.map((entry) => {
           const isEpisodic =
             entry.item.item_type === 'serie' || entry.item.item_type === 'anime';
           const resumeLabel = isEpisodic
-            ? `Saison ${entry.season} · Épisode ${entry.episode}`
+            ? `S${entry.season} · É${entry.episode}`
             : new Date(entry.updatedAt).toLocaleDateString('fr-FR');
           const basePath = getContentDetailPath(entry.item.item_type, entry.item.id);
           const watchTo = isEpisodic
@@ -236,13 +236,13 @@ function ContinueWatchingSection({ items }: { items: WatchProgress[] }) {
           return (
             <div
               key={`${entry.item.item_type}:${entry.item.id}`}
-              className="group relative flex min-w-0 w-full items-center gap-3 sm:gap-4 overflow-hidden rounded-xl border border-border bg-card p-3 sm:p-3.5 transition-colors hover:border-primary/70"
+              className="group relative flex min-w-0 w-full items-center gap-2 sm:gap-4 overflow-hidden rounded-xl border border-border bg-card p-2.5 sm:p-3.5 transition-colors hover:border-primary/70"
             >
               <Link
                 to={watchTo}
-                className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4"
+                className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-4 cursor-pointer"
               >
-                <div className="relative h-20 w-14 shrink-0 overflow-hidden rounded-md bg-background border border-border">
+                <div className="relative h-16 w-11 sm:h-20 sm:w-14 shrink-0 overflow-hidden rounded-md bg-background border border-border">
                   {entry.item.poster && (
                     <img
                       src={entry.item.poster}
@@ -253,14 +253,14 @@ function ContinueWatchingSection({ items }: { items: WatchProgress[] }) {
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm sm:text-base font-semibold text-foreground group-hover:text-primary transition-colors">
+                  <p className="truncate text-xs sm:text-base font-semibold text-foreground group-hover:text-primary transition-colors">
                     {entry.item.titre}
                   </p>
-                  <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
+                  <p className="mt-0.5 truncate text-[11px] sm:text-xs text-muted-foreground tabular-nums">
                     {getContentTypeLabel(entry.item.item_type)} · {resumeLabel}
                   </p>
-                  <span className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
-                    <Play className="size-3.5 fill-current" />
+                  <span className="mt-1.5 sm:mt-2 inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-primary">
+                    <Play className="size-3 sm:size-3.5 fill-current" />
                     <span>Regarder</span>
                   </span>
                 </div>
@@ -272,9 +272,9 @@ function ContinueWatchingSection({ items }: { items: WatchProgress[] }) {
                 onClick={() =>
                   removeMutation.mutate({ type: entry.item.item_type, id: entry.item.id })
                 }
-                className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="inline-flex size-7 sm:size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
               >
-                <X className="size-4" />
+                <X className="size-3.5 sm:size-4" />
               </button>
             </div>
           );

@@ -19,6 +19,7 @@ import { toast } from 'sonner';
 import type {
   AdminSmtpSettings,
   AdminSmtpStatus,
+  BrevoVerificationResult,
   EmailProvider,
   EmailTemplateConfig,
   EmailTemplateKey,
@@ -38,6 +39,8 @@ const TEMPLATE_LABELS: Record<string, string> = {
   subscription_activated: 'Souscription offre Pro',
   subscription_expired: 'Offre expirée',
   password_reset: 'Mot de passe oublié (Code à 6 chiffres)',
+  request_status: 'Statut demande de titre',
+  report_status: 'Statut signalement lecteur',
 };
 
 function renderPreviewText(raw: string, siteName: string): string {
@@ -52,6 +55,13 @@ function renderPreviewText(raw: string, siteName: string): string {
     expires_at: `jusqu’au ${new Date(Date.now() + 30 * 86_400_000).toLocaleDateString('fr-FR')}`,
     expired_at: new Date().toLocaleDateString('fr-FR'),
     renew_url: 'https://votresite.com/abonnement',
+    request_title: 'Dune : Deuxième Partie',
+    media_type: 'Film',
+    status_label: 'Ajouté au catalogue',
+    admin_note: 'Message de l’équipe : Disponible dès maintenant en VF et VOSTFR.',
+    item_title: 'The Last of Us (S1·É3)',
+    reason: 'Lien mort / Lecture impossible',
+    action_url: 'https://votresite.com/demandes',
   };
   return raw.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, k: string) => sample[k] ?? `{{${k}}}`);
 }
@@ -209,6 +219,7 @@ export function AdminEmailsTab({
   const [showResendKey, setShowResendKey] = useState(false);
   const [brevoKeyInput, setBrevoKeyInput] = useState('');
   const [showBrevoKey, setShowBrevoKey] = useState(false);
+  const [brevoCheckResult, setBrevoCheckResult] = useState<BrevoVerificationResult | null>(null);
   const [testEmailTo, setTestEmailTo] = useState('');
 
   useEffect(() => {
@@ -238,9 +249,35 @@ export function AdminEmailsTab({
     };
   };
 
+  const applySavedSmtpToCache = (savedSmtp: AdminSmtpStatus) => {
+    queryClient.setQueryData(['admin-settings'], (prev: Record<string, unknown> | undefined) =>
+      prev ? { ...prev, smtp: savedSmtp } : prev
+    );
+  };
+
+  const verifyBrevoMutation = useMutation({
+    mutationFn: () =>
+      api.adminVerifyBrevo({
+        brevoApiKey: brevoKeyInput.trim() || undefined,
+        fromEmail: mergedSmtp?.fromEmail?.trim() || undefined,
+      }),
+    onSuccess: (res) => {
+      setBrevoCheckResult(res);
+      if (res.ok) {
+        toast.success(res.message);
+      } else {
+        toast.error(res.error || res.message);
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Vérification Brevo impossible');
+    },
+  });
+
   const saveSmtpMutation = useMutation({
     mutationFn: (payload: Partial<AdminSmtpSettings>) => api.adminSaveSmtp(payload),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      applySavedSmtpToCache(data.smtp);
       setSmtpEdit({});
       setSmtpPassInput('');
       setResendKeyInput('');
@@ -255,7 +292,8 @@ export function AdminEmailsTab({
     mutationFn: async (to: string) => {
       // Save pending changes first so test ALWAYS uses what is currently visible in the form
       if (mergedSmtp) {
-        await api.adminSaveSmtp(buildSmtpPayload());
+        const saved = await api.adminSaveSmtp(buildSmtpPayload());
+        applySavedSmtpToCache(saved.smtp);
         setSmtpEdit({});
         setSmtpPassInput('');
         setResendKeyInput('');
@@ -698,7 +736,7 @@ export function AdminEmailsTab({
                   </label>
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Port <strong>587</strong> = STARTTLS (SSL/TLS direct désactivé) · Port <strong>465</strong> = SSL/TLS direct activé. Remarque : certains hébergeurs cloud bloquent les ports SMTP sortants (25/465/587) — dans ce cas utilisez Resend API ou Brevo API via HTTPS.
+                  Port <strong>587</strong> = STARTTLS (SSL/TLS direct désactivé) · Port <strong>465</strong> = SSL/TLS direct activé. Pour <strong>Brevo SMTP</strong> (<code className="font-mono text-primary">smtp-relay.brevo.com</code>), utilisez l’identifiant SMTP Brevo (<code className="font-mono">xxx@smtp-brevo.com</code>) comme login, votre clé <code className="font-mono">xsmtpsib-…</code> comme mot de passe, et un expéditeur validé dans Brevo.
                 </p>
               </>
             )}
@@ -759,7 +797,7 @@ export function AdminEmailsTab({
             )}
 
             {mergedSmtp.provider === 'brevo' && (
-              <div className="space-y-2 rounded-lg border border-border bg-background/50 p-4">
+              <div className="space-y-3 rounded-lg border border-border bg-background/50 p-4">
                 <label className="block text-xs">
                   <span className="mb-1 flex items-center justify-between gap-2 font-medium text-foreground">
                     <span>Clé API Brevo (v3)</span>
@@ -782,6 +820,7 @@ export function AdminEmailsTab({
                       onChange={(e) => {
                         const v = e.target.value;
                         setBrevoKeyInput(v);
+                        setBrevoCheckResult(null);
                         if (v.trim() && smtpEdit.enabled === undefined && !smtpStatus?.enabled) {
                           setSmtpEdit((prev) => ({ ...prev, enabled: true }));
                         }
@@ -801,15 +840,102 @@ export function AdminEmailsTab({
                       type="button"
                       onClick={() => setShowBrevoKey((v) => !v)}
                       aria-label={showBrevoKey ? 'Masquer' : 'Afficher'}
-                      className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground hover:text-foreground"
+                      className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-background text-muted-foreground hover:text-foreground"
                     >
                       {showBrevoKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                     </button>
                   </div>
                 </label>
-                <p className="text-[11px] text-muted-foreground">
-                  Utilisez une clé API v3 commençant par <code className="font-mono text-primary">xkeysib-…</code> (pas la clé SMTP <code className="font-mono">xsmtpsib-…</code>). L’adresse d’expéditeur ci-dessous doit être validée dans Brevo (Expéditeurs & IP).
-                </p>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-muted-foreground">
+                    Utilisez une clé API v3 commençant par <code className="font-mono text-primary">xkeysib-…</code> (pas <code className="font-mono">xsmtpsib-…</code>). L’adresse d’expéditeur ou son domaine doit être validé dans Brevo (Expéditeurs, domaines et IP).
+                  </p>
+                  <button
+                    type="button"
+                    disabled={
+                      verifyBrevoMutation.isPending ||
+                      (!brevoKeyInput.trim() && !smtpStatus?.brevoApiKeyConfigured)
+                    }
+                    onClick={() => verifyBrevoMutation.mutate()}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`size-3.5 text-primary ${verifyBrevoMutation.isPending ? 'animate-spin' : ''}`} />
+                    <span>
+                      {verifyBrevoMutation.isPending ? 'Vérification…' : 'Vérifier la clé & expéditeurs'}
+                    </span>
+                  </button>
+                </div>
+
+                {brevoCheckResult && (
+                  <div
+                    className={`rounded-lg border p-3 text-xs space-y-2 ${
+                      brevoCheckResult.ok
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-foreground'
+                        : 'border-amber-500/40 bg-amber-500/10 text-foreground'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {brevoCheckResult.ok ? (
+                        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-400" />
+                      ) : (
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" />
+                      )}
+                      <div className="space-y-1">
+                        <p className="font-semibold">
+                          {brevoCheckResult.error || brevoCheckResult.message}
+                        </p>
+                        {brevoCheckResult.accountEmail && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Compte Brevo : <span className="font-mono text-foreground">{brevoCheckResult.accountEmail}</span>
+                            {' · '}Domaines authentifiés :{' '}
+                            <span className="font-mono text-foreground">
+                              {brevoCheckResult.authenticatedDomains.length > 0
+                                ? brevoCheckResult.authenticatedDomains.join(', ')
+                                : 'aucun'}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {brevoCheckResult.activeSenders.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className="text-[11px] text-muted-foreground">
+                          Expéditeur(s) validé(s) sur Brevo :
+                        </span>
+                        {brevoCheckResult.activeSenders
+                          .filter((s) => s.active)
+                          .map((sender) => {
+                            const isSelected =
+                              mergedSmtp.fromEmail?.trim().toLowerCase() ===
+                              sender.email.toLowerCase();
+                            return (
+                              <button
+                                key={sender.email}
+                                type="button"
+                                onClick={() => {
+                                  setSmtpEdit((prev) => ({
+                                    ...prev,
+                                    fromEmail: sender.email,
+                                    ...(sender.name && !prev.fromName ? { fromName: sender.name } : {}),
+                                  }));
+                                  setBrevoCheckResult(null);
+                                }}
+                                className={`cursor-pointer rounded-md border px-2 py-1 font-mono text-[11px] font-medium transition-colors ${
+                                  isSelected
+                                    ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                                    : 'border-border bg-background text-foreground hover:border-primary hover:text-primary'
+                                }`}
+                              >
+                                {isSelected ? `✓ ${sender.email}` : `Utiliser ${sender.email}`}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

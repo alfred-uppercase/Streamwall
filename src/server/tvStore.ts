@@ -275,10 +275,57 @@ export function updateTvAdminConfig(
       error: 'Veuillez renseigner une URL M3U valide pour le mode M3U personnalisé ou combiné.',
     };
   }
+  const datasetImpactChanged =
+    next.sourceMode !== tvConfigState.sourceMode ||
+    next.customM3uUrl !== tvConfigState.customM3uUrl ||
+    next.hideNsfw !== tvConfigState.hideNsfw ||
+    (!tvConfigState.enabled && next.enabled);
   tvConfigState = next;
   writeModuleSnapshot('tv_config', next);
-  tvCache.clear();
+  if (datasetImpactChanged) {
+    tvCache.clear();
+  }
   return { ok: true, config: next };
+}
+
+export function getTvStatsSnapshot(): {
+  totalChannels: number;
+  countriesCount: number;
+  categoriesCount: number;
+  sourceStatus: TvDataset['sourceStatus'];
+  lastUpdatedAt: string | null;
+  error: string | null;
+} {
+  const cfg = getTvAdminConfig();
+  if (!cfg.enabled) {
+    return {
+      totalChannels: 0,
+      countriesCount: 0,
+      categoriesCount: 0,
+      sourceStatus: 'unconfigured',
+      lastUpdatedAt: null,
+      error: null,
+    };
+  }
+  const dataset = tvCache.get(TV_DATASET_CACHE_KEY) ?? tvCache.getStale(TV_DATASET_CACHE_KEY);
+  if (!dataset) {
+    return {
+      totalChannels: 0,
+      countriesCount: 0,
+      categoriesCount: 0,
+      sourceStatus: 'unconfigured',
+      lastUpdatedAt: null,
+      error: null,
+    };
+  }
+  return {
+    totalChannels: dataset.channels.length,
+    countriesCount: dataset.countries.length,
+    categoriesCount: dataset.categories.length,
+    sourceStatus: dataset.sourceStatus,
+    lastUpdatedAt: dataset.fetchedAt,
+    error: dataset.error ?? null,
+  };
 }
 
 export function clearTvCache(): void {

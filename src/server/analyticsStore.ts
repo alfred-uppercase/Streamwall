@@ -12,6 +12,9 @@ import type {
   ContentStat,
   CountryStat,
   DeviceKind,
+  DownloadChannel,
+  DownloadReportPayload,
+  DownloadTimelinePoint,
   HourlyBucket,
   PageStat,
   PlayReportPayload,
@@ -22,6 +25,7 @@ import type {
   ResolutionStat,
   TechBreakdownItem,
   TimelinePoint,
+  TopDownloadedItem,
   TopPlayedItem,
 } from '../shared/analyticsTypes.ts';
 import { COUNTRIES_BY_CODE, TIMEZONE_TO_GEO } from '../shared/geoCountries.ts';
@@ -368,6 +372,47 @@ interface PlayDailyBucket {
 }
 
 const playDailyCache = new Map<string, PlayDailyBucket>();
+
+const selectDownloadDayStmt = sqlite.prepare(
+  'SELECT day, total_clicks, link_protect_clicks, provider_clicks, items_json FROM download_report_daily WHERE day = ?'
+);
+const selectDownloadRangeStmt = sqlite.prepare(
+  'SELECT day, total_clicks, link_protect_clicks, provider_clicks, items_json FROM download_report_daily WHERE day >= ? AND day <= ? ORDER BY day ASC'
+);
+const upsertDownloadDayStmt = sqlite.prepare(`
+  INSERT INTO download_report_daily (day, total_clicks, link_protect_clicks, provider_clicks, items_json, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT(day) DO UPDATE SET
+    total_clicks = excluded.total_clicks,
+    link_protect_clicks = excluded.link_protect_clicks,
+    provider_clicks = excluded.provider_clicks,
+    items_json = excluded.items_json,
+    updated_at = excluded.updated_at
+`);
+
+interface DownloadDailyItemBucket {
+  itemType: 'film' | 'serie' | 'anime' | 'pinoy' | 'custom';
+  mediaKind: 'movie' | 'series';
+  itemId: string;
+  title: string;
+  poster: string | null;
+  path: string;
+  totalClicks: number;
+  linkProtectClicks: number;
+  providerClicks: number;
+  providersBreakdown: Record<string, number>;
+  viewerHashes: string[];
+}
+
+interface DownloadDailyBucket {
+  day: string;
+  totalClicks: number;
+  linkProtectClicks: number;
+  providerClicks: number;
+  items: Record<string, DownloadDailyItemBucket>;
+}
+
+const downloadDailyCache = new Map<string, DownloadDailyBucket>();
 
 const dailyCache = new Map<string, DailyBucket>();
 const dirtyDays = new Set<string>();
@@ -2310,4 +2355,421 @@ export function getTopPlayedTitles(days = 7, limit = 10): TopPlayedSummary[] {
     .sort((a, b) => b.plays - a.plays || a.title.localeCompare(b.title))
     .slice(0, limit);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DOWNLOAD CLICK TRACKING & REPORTING (Link Protect vs Providers)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const MAX_ITEM_VIEWER_HASHES_PER_DAY = 500;
+
+function getOrLoadDownloadDailyBucket(day: string): DownloadDailyBucket {
+  const cached = downloadDailyCache.get(day);
+  if (cached) return cached;
+
+  try {
+    const row = selectDownloadDayStmt.get(day) as
+      | {
+          day: string;
+          total_clicks: number;
+          link_protect_clicks: number;
+          provider_clicks: number;
+          items_json: string;
+        }
+      | undefined;
+    if (row) {
+      let parsedItems: Record<string, DownloadDailyItemBucket> = {};
+      try {
+        const raw = JSON.parse(row.items_json) as Record<string, DownloadDailyItemBucket>;
+        if (raw && typeof raw === 'object') parsedItems = raw;
+      } catch {
+        parsedItems = {};
+      }
+      const loaded: DownloadDailyBucket = {
+        day: row.day,
+        totalClicks: Number(row.total_clicks) || 0,
+        linkProtectClicks: Number(row.link_protect_clicks) || 0,
+        providerClicks: Number(row.provider_clicks) || 0,
+        items: parsedItems,
+      };
+      if (downloadDailyCache.size > 90) downloadDailyCache.clear();
+      downloadDailyCache.set(day, loaded);
+      return loaded;
+    }
+  } catch {
+    // Fall through to empty bucket
+  }
+
+  const created: DownloadDailyBucket = {
+    day,
+    totalClicks: 0,
+    linkProtectClicks: 0,
+    providerClicks: 0,
+    items: {},
+  };
+  if (downloadDailyCache.size > 90) downloadDailyCache.clear();
+  downloadDailyCache.set(day, created);
+  return created;
+}
+
+function buildDownloadViewerHash(params: {
+  viewerKey?: string | null;
+  req?: express.Request;
+}): string | null {
+  const explicit = typeof params.viewerKey === 'string' ? params.viewerKey.trim() : '';
+  if (explicit) {
+    return crypto.createHash('sha256').update(`dlv:${explicit}`).digest('hex').slice(0, 12);
+  }
+  if (params.req) {
+    const ip = getClientIp(params.req);
+    const ua = String(params.req.headers['user-agent'] ?? '').slice(0, 80);
+    return crypto.createHash('sha256').update(`dlip:${ip}|${ua}`).digest('hex').slice(0, 12);
+  }
+  return null;
+}
+
+export interface RecordDownloadEventInput {
+  channel: DownloadChannel;
+  provider?: string | null;
+  itemType: 'film' | 'serie' | 'anime' | 'pinoy' | 'custom';
+  itemId: string;
+  title: string;
+  poster?: string | null;
+  slug?: string | null;
+  moduleSlug?: string | null;
+  viewerKey?: string | null;
+  dayOverride?: string;
+  req?: express.Request;
+}
+
+export function recordDownloadEvent(params: RecordDownloadEventInput): boolean {
+  if (params.req) {
+    const ua = String(params.req.headers['user-agent'] ?? '');
+    if (isSuspiciousBotUserAgent(ua)) return false;
+  }
+
+  const channel: DownloadChannel =
+    params.channel === 'link_protect' ? 'link_protect' : 'providers';
+
+  const cleanId = String(params.itemId ?? '').trim().slice(0, 120);
+  if (!cleanId) return false;
+
+  const itemType = (
+    ['film', 'serie', 'anime', 'pinoy', 'custom'].includes(params.itemType)
+      ? params.itemType
+      : 'film'
+  ) as 'film' | 'serie' | 'anime' | 'pinoy' | 'custom';
+
+  const mediaKind: 'movie' | 'series' =
+    itemType === 'serie' || itemType === 'anime' ? 'series' : 'movie';
+
+  const cleanSlug =
+    typeof params.slug === 'string' && params.slug.trim()
+      ? params.slug.trim().slice(0, 140)
+      : cleanId;
+  const cleanModuleSlug =
+    typeof params.moduleSlug === 'string' && /^[a-z0-9_-]{1,40}$/i.test(params.moduleSlug.trim())
+      ? params.moduleSlug.trim().toLowerCase()
+      : 'custom';
+
+  const detailPath =
+    itemType === 'pinoy'
+      ? `/pinoy/${encodeURIComponent(cleanSlug)}`
+      : itemType === 'custom'
+        ? `/c/${encodeURIComponent(cleanModuleSlug)}/${encodeURIComponent(cleanSlug)}`
+        : `/${itemType}/${encodeURIComponent(cleanId)}`;
+
+  const cleanTitle = sanitizePlayTitle(params.title);
+  const cleanPoster = sanitizePlayPoster(params.poster);
+  const cleanProvider =
+    channel === 'link_protect'
+      ? 'link_protect'
+      : String(params.provider ?? 'provider')
+          .replace(/[\x00-\x1f\x7f]/g, '')
+          .trim()
+          .toLowerCase()
+          .slice(0, 48) || 'provider';
+
+  const day =
+    params.dayOverride && /^\d{4}-\d{2}-\d{2}$/.test(params.dayOverride)
+      ? params.dayOverride
+      : utcDayKey(Date.now());
+
+  const bucket = getOrLoadDownloadDailyBucket(day);
+  bucket.totalClicks += 1;
+  if (channel === 'link_protect') {
+    bucket.linkProtectClicks += 1;
+  } else {
+    bucket.providerClicks += 1;
+  }
+
+  const viewerHash = buildDownloadViewerHash({
+    viewerKey: params.viewerKey,
+    req: params.req,
+  });
+
+  const itemKey = `${mediaKind}:${itemType}:${itemType === 'pinoy' || itemType === 'custom' ? cleanSlug : cleanId}`;
+  const existing = bucket.items[itemKey];
+  if (existing) {
+    existing.totalClicks += 1;
+    if (channel === 'link_protect') {
+      existing.linkProtectClicks += 1;
+    } else {
+      existing.providerClicks += 1;
+      if (!existing.providersBreakdown) existing.providersBreakdown = {};
+      existing.providersBreakdown[cleanProvider] =
+        (existing.providersBreakdown[cleanProvider] ?? 0) + 1;
+    }
+    if (cleanTitle && cleanTitle !== 'Titre sans nom') existing.title = cleanTitle;
+    if (cleanPoster) existing.poster = cleanPoster;
+    existing.path = detailPath;
+    if (viewerHash) {
+      if (!Array.isArray(existing.viewerHashes)) existing.viewerHashes = [];
+      if (
+        !existing.viewerHashes.includes(viewerHash) &&
+        existing.viewerHashes.length < MAX_ITEM_VIEWER_HASHES_PER_DAY
+      ) {
+        existing.viewerHashes.push(viewerHash);
+      }
+    }
+  } else {
+    const keys = Object.keys(bucket.items);
+    if (keys.length >= 2_500) {
+      let minKey: string | null = null;
+      let minClicks = Infinity;
+      for (const k of keys) {
+        const c = bucket.items[k]?.totalClicks ?? 0;
+        if (c < minClicks) {
+          minClicks = c;
+          minKey = k;
+        }
+      }
+      if (minKey) delete bucket.items[minKey];
+    }
+    bucket.items[itemKey] = {
+      itemType,
+      mediaKind,
+      itemId: cleanId,
+      title: cleanTitle,
+      poster: cleanPoster,
+      path: detailPath,
+      totalClicks: 1,
+      linkProtectClicks: channel === 'link_protect' ? 1 : 0,
+      providerClicks: channel === 'providers' ? 1 : 0,
+      providersBreakdown: channel === 'providers' ? { [cleanProvider]: 1 } : {},
+      viewerHashes: viewerHash ? [viewerHash] : [],
+    };
+  }
+
+  try {
+    upsertDownloadDayStmt.run(
+      day,
+      bucket.totalClicks,
+      bucket.linkProtectClicks,
+      bucket.providerClicks,
+      JSON.stringify(bucket.items),
+      new Date().toISOString()
+    );
+  } catch {
+    // Non-fatal SQLite write error
+  }
+  return true;
+}
+
+export function computeDownloadReport(
+  periodKey: AnalyticsPeriodKey = '7d',
+  customStart?: string,
+  customEnd?: string
+): DownloadReportPayload {
+  const { startDate, endDate } = resolveDateRange(periodKey, customStart, customEnd);
+  const byDay = new Map<string, DownloadDailyBucket>();
+
+  try {
+    const rows = selectDownloadRangeStmt.all(startDate, endDate) as Array<{
+      day: string;
+      total_clicks: number;
+      link_protect_clicks: number;
+      provider_clicks: number;
+      items_json: string;
+    }>;
+    for (const r of rows) {
+      let parsedItems: Record<string, DownloadDailyItemBucket> = {};
+      try {
+        const raw = JSON.parse(r.items_json) as Record<string, DownloadDailyItemBucket>;
+        if (raw && typeof raw === 'object') parsedItems = raw;
+      } catch {
+        parsedItems = {};
+      }
+      byDay.set(r.day, {
+        day: r.day,
+        totalClicks: Number(r.total_clicks) || 0,
+        linkProtectClicks: Number(r.link_protect_clicks) || 0,
+        providerClicks: Number(r.provider_clicks) || 0,
+        items: parsedItems,
+      });
+    }
+  } catch {
+    // Ignore SQLite read error
+  }
+
+  for (const [day, cached] of downloadDailyCache.entries()) {
+    if (day >= startDate && day <= endDate) {
+      byDay.set(day, cached);
+    }
+  }
+
+  let totalClicks = 0;
+  let linkProtectClicks = 0;
+  let providerClicks = 0;
+  const globalViewerSet = new Set<string>();
+
+  const itemAgg = new Map<
+    string,
+    TopDownloadedItem & { _viewerSet: Set<string> }
+  >();
+
+  for (const b of byDay.values()) {
+    totalClicks += b.totalClicks;
+    linkProtectClicks += b.linkProtectClicks;
+    providerClicks += b.providerClicks;
+
+    for (const [key, item] of Object.entries(b.items)) {
+      const hashes = Array.isArray(item.viewerHashes) ? item.viewerHashes : [];
+      for (const h of hashes) globalViewerSet.add(h);
+
+      let target = itemAgg.get(key);
+      if (!target) {
+        target = {
+          key,
+          itemType: item.itemType,
+          mediaKind: item.mediaKind,
+          itemId: item.itemId,
+          title: item.title,
+          poster: item.poster,
+          path: item.path,
+          totalClicks: 0,
+          linkProtectClicks: 0,
+          providerClicks: 0,
+          uniqueDownloaders: 0,
+          providersBreakdown: {},
+          _viewerSet: new Set<string>(),
+        };
+        itemAgg.set(key, target);
+      }
+
+      target.totalClicks += Number(item.totalClicks) || 0;
+      target.linkProtectClicks += Number(item.linkProtectClicks) || 0;
+      target.providerClicks += Number(item.providerClicks) || 0;
+      if (item.title && item.title !== 'Titre sans nom') target.title = item.title;
+      if (item.poster) target.poster = item.poster;
+      if (item.path) target.path = item.path;
+      for (const h of hashes) target._viewerSet.add(h);
+
+      if (item.providersBreakdown && typeof item.providersBreakdown === 'object') {
+        for (const [prov, count] of Object.entries(item.providersBreakdown)) {
+          target.providersBreakdown[prov] =
+            (target.providersBreakdown[prov] ?? 0) + (Number(count) || 0);
+        }
+      }
+    }
+  }
+
+  const allDays = enumerateDays(startDate, endDate);
+  const granularity: 'day' | 'month' = allDays.length > 110 ? 'month' : 'day';
+  const timeline: DownloadTimelinePoint[] = [];
+
+  if (granularity === 'day') {
+    const shortRange = allDays.length <= 14;
+    for (const d of allDays) {
+      const b = byDay.get(d);
+      const [y, m, dayNum] = d.split('-');
+      const dateObj = new Date(Date.UTC(Number(y), Number(m) - 1, Number(dayNum)));
+      const label = shortRange
+        ? `${String(Number(dayNum))} ${dateObj
+            .toLocaleDateString('fr-FR', { weekday: 'short', timeZone: 'UTC' })
+            .replace(/\.$/, '')}`
+        : dateObj.toLocaleDateString('fr-FR', {
+            day: '2-digit',
+            month: 'short',
+            timeZone: 'UTC',
+          });
+      const fullLabel = dateObj.toLocaleDateString('fr-FR', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+      timeline.push({
+        bucket: d,
+        label,
+        fullLabel,
+        totalClicks: b?.totalClicks ?? 0,
+        linkProtectClicks: b?.linkProtectClicks ?? 0,
+        providerClicks: b?.providerClicks ?? 0,
+      });
+    }
+  } else {
+    const monthAgg = new Map<
+      string,
+      { totalClicks: number; linkProtectClicks: number; providerClicks: number }
+    >();
+    for (const d of allDays) {
+      const mKey = d.slice(0, 7);
+      const entry = monthAgg.get(mKey) ?? {
+        totalClicks: 0,
+        linkProtectClicks: 0,
+        providerClicks: 0,
+      };
+      const b = byDay.get(d);
+      if (b) {
+        entry.totalClicks += b.totalClicks;
+        entry.linkProtectClicks += b.linkProtectClicks;
+        entry.providerClicks += b.providerClicks;
+      }
+      monthAgg.set(mKey, entry);
+    }
+    for (const [mKey, entry] of [...monthAgg.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const [y, m] = mKey.split('-');
+      const dateObj = new Date(Date.UTC(Number(y), Number(m) - 1, 1));
+      const label = dateObj.toLocaleDateString('fr-FR', {
+        month: 'short',
+        year: '2-digit',
+        timeZone: 'UTC',
+      });
+      const fullLabel = dateObj.toLocaleDateString('fr-FR', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+      timeline.push({
+        bucket: mKey,
+        label,
+        fullLabel,
+        totalClicks: entry.totalClicks,
+        linkProtectClicks: entry.linkProtectClicks,
+        providerClicks: entry.providerClicks,
+      });
+    }
+  }
+
+  const topItems: TopDownloadedItem[] = [...itemAgg.values()]
+    .map(({ _viewerSet, ...rest }) => ({
+      ...rest,
+      uniqueDownloaders: _viewerSet.size > 0 ? _viewerSet.size : rest.totalClicks > 0 ? 1 : 0,
+    }))
+    .sort((a, b) => b.totalClicks - a.totalClicks || a.title.localeCompare(b.title))
+    .slice(0, 100);
+
+  return {
+    period: { key: periodKey, startDate, endDate },
+    totalClicks,
+    linkProtectClicks,
+    providerClicks,
+    uniqueDownloaders:
+      globalViewerSet.size > 0 ? globalViewerSet.size : totalClicks > 0 ? 1 : 0,
+    timeline,
+    topItems,
+  };
+}
+
 

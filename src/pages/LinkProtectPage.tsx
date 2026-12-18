@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -29,6 +29,7 @@ function safeRedirectUrl(raw: string): string | null {
 
 export function LinkProtectPage() {
   const { token = '' } = useParams<{ token: string }>();
+  const [searchParams] = useSearchParams();
   const { isMember, loading: authLoading } = useAuth();
   useDocumentTitle('Vérification de lien protégé');
 
@@ -62,11 +63,25 @@ export function LinkProtectPage() {
       if (!activeChallenge) {
         throw new Error('Code de sécurité indisponible. Actualisez la page.');
       }
+      const mt = searchParams.get('mt')?.trim();
+      const mid = searchParams.get('mid')?.trim();
+      const mtitle = searchParams.get('mtitle')?.trim();
+      const mposter = searchParams.get('mposter')?.trim();
       return api.unlockProtectedLink({
         token,
         captchaToken: activeChallenge.captchaToken,
         captchaAnswer: captchaAnswer.trim(),
         humanChecked,
+        ...(mid || mtitle
+          ? {
+              meta: {
+                ...(mt ? { itemType: mt } : {}),
+                ...(mid ? { itemId: mid } : {}),
+                ...(mtitle ? { title: mtitle } : {}),
+                ...(mposter ? { poster: mposter } : {}),
+              },
+            }
+          : {}),
       });
     },
     onSuccess: (res) => {

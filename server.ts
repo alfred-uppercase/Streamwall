@@ -12,6 +12,7 @@ import {
   DEFAULT_PLAYERS,
   PLAYER_KEYS,
   TEMPLATE_RE,
+  TYPE_LABELS,
   fillTemplate,
   getContentDetailPath,
   isFullUrlTemplate,
@@ -124,6 +125,8 @@ import {
   listEmailTemplates,
   listMailLogs,
   resetEmailTemplate,
+  sendBrokenReportStatusEmail,
+  sendContentRequestStatusEmail,
   sendEmailChangeVerificationEmail,
   sendPasswordChangeVerificationEmail,
   sendPasswordResetEmail,
@@ -135,10 +138,12 @@ import {
   shouldRequireSignupConfirmation,
   updateAdminSmtpConfig,
   updateEmailTemplate,
+  verifyBrevoConfiguration,
 } from './src/server/mailer.ts';
 import type { AnalyticsPeriodKey } from './src/shared/analyticsTypes.ts';
 import {
   computeAnalyticsDashboard,
+  computeDownloadReport,
   computePlayReport,
   computeRealtimeAnalytics,
   flushAnalyticsNow,
@@ -149,6 +154,7 @@ import {
   normalizeDisplayIp,
   parseUserAgent,
   recordAnalyticsCollect,
+  recordDownloadEvent,
   recordPlayEvent,
   recordRealtimeHeartbeat,
   resolveGeoFromRequest,
@@ -308,6 +314,7 @@ import {
   getTvDataset,
   getTvPublicConfig,
   getTvPublicMeta,
+  getTvStatsSnapshot,
   queryTvChannels,
   recordTvRecent,
   toggleTvFavorite,
@@ -2956,6 +2963,70 @@ export async function createApiApp(): Promise<express.Express> {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Express 4 does not catch rejected promises returned by async handlers;
+  // automatically forward async rejections to Express error middleware so no request ever drops -> HTTP 520.
+  const wrapExpressArg = (arg: unknown): unknown => {
+    if (Array.isArray(arg)) return arg.map(wrapExpressArg);
+    if (typeof arg !== 'function') return arg;
+    const fn = arg as ((...args: unknown[]) => unknown) & {
+      handle?: unknown;
+      stack?: unknown;
+    };
+    if (typeof fn.handle === 'function' || Array.isArray(fn.stack)) {
+      return arg;
+    }
+    if (fn.length === 4) {
+      return function wrappedErrorMiddleware(
+        this: unknown,
+        err: unknown,
+        req: express.Request,
+        res: express.Response,
+        next: express.NextFunction
+      ) {
+        try {
+          const out = fn.call(this, err, req, res, next);
+          if (out && typeof (out as Promise<unknown>).then === 'function') {
+            (out as Promise<unknown>).catch(next);
+          }
+          return out;
+        } catch (syncErr) {
+          next(syncErr);
+          return undefined;
+        }
+      };
+    }
+    return function wrappedHandler(
+      this: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) {
+      try {
+        const out = fn.call(this, req, res, next);
+        if (out && typeof (out as Promise<unknown>).then === 'function') {
+          (out as Promise<unknown>).catch(next);
+        }
+        return out;
+      } catch (syncErr) {
+        next(syncErr);
+        return undefined;
+      }
+    };
+  };
+
+  for (const method of ['use', 'get', 'post', 'put', 'patch', 'delete', 'all'] as const) {
+    const orig = (app[method] as (...args: unknown[]) => unknown).bind(app);
+    (app as unknown as Record<string, (...args: unknown[]) => unknown>)[method] = (
+      ...args: unknown[]
+    ) => {
+      if (method === 'get' && args.length === 1 && typeof args[0] === 'string') {
+        return orig(...args);
+      }
+      return orig(...args.map(wrapExpressArg));
+    };
+  }
+
   app.use(securityHeadersMiddleware);
   app.use(compression({ threshold: 1024 }));
   app.use('/api', antiBotAndRateLimitMiddleware);
@@ -5096,6 +5167,34 @@ export async function createApiApp(): Promise<express.Express> {
       });
       return;
     }
+
+    const rawMeta =
+      req.body?.meta && typeof req.body.meta === 'object'
+        ? (req.body.meta as Record<string, unknown>)
+        : {};
+    const rawMetaType = String(rawMeta.itemType ?? '').trim();
+    const trackedType = (
+      ['film', 'serie', 'anime', 'pinoy', 'custom'].includes(rawMetaType)
+        ? rawMetaType
+        : 'film'
+    ) as 'film' | 'serie' | 'anime' | 'pinoy' | 'custom';
+    const trackedId =
+      String(rawMeta.itemId ?? '').trim().slice(0, 120) ||
+      String(decrypted.data.filmId || 1);
+    const trackedTitle =
+      stripDangerousText(rawMeta.title ?? '', 160) || decrypted.data.filename;
+    const trackedPoster = typeof rawMeta.poster === 'string' ? rawMeta.poster : null;
+
+    recordDownloadEvent({
+      channel: 'link_protect',
+      provider: '1fichier',
+      itemType: trackedType,
+      itemId: trackedId,
+      title: trackedTitle,
+      poster: trackedPoster,
+      viewerKey: `u:${auth.user.id}`,
+      req,
+    });
 
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
@@ -8008,18 +8107,32 @@ export async function createApiApp(): Promise<express.Express> {
         res.status(400).json({ error: 'Le fichier favicon doit faire moins de 1,5 Mo.' });
         return;
       }
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      for (const oldExt of Object.keys(FAVICON_MIME_BY_EXT)) {
-        const oldPath = path.join(DATA_DIR, `tapenaka-favicon.${oldExt}`);
-        if (fs.existsSync(oldPath)) {
-          try {
-            fs.unlinkSync(oldPath);
-          } catch {
-            // Ignore cleanup failure
+      try {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        for (const oldExt of Object.keys(FAVICON_MIME_BY_EXT)) {
+          const oldPath = path.join(DATA_DIR, `tapenaka-favicon.${oldExt}`);
+          if (fs.existsSync(oldPath)) {
+            try {
+              fs.unlinkSync(oldPath);
+            } catch {
+              // Ignore cleanup failure
+            }
           }
         }
+        fs.writeFileSync(path.join(DATA_DIR, `tapenaka-favicon.${ext}`), buf);
+      } catch (err) {
+        recordErrorLog({
+          level: 'error',
+          source: 'api',
+          message: 'Échec écriture favicon sur disque',
+          route: req.originalUrl,
+          method: req.method,
+          statusCode: 500,
+          err,
+        });
+        res.status(500).json({ error: 'Impossible d’enregistrer le fichier favicon sur le serveur.' });
+        return;
       }
-      fs.writeFileSync(path.join(DATA_DIR, `tapenaka-favicon.${ext}`), buf);
       nextFaviconUrl = `/api/site/favicon?v=${Date.now()}`;
     } else if (typeof req.body?.faviconUrl === 'string') {
       const rawUrl = req.body.faviconUrl.trim();
@@ -8223,6 +8336,7 @@ export async function createApiApp(): Promise<express.Express> {
       fromName: req.body?.fromName,
       fromEmail: req.body?.fromEmail,
       requireSignupConfirmation: req.body?.requireSignupConfirmation,
+      statusNotifications: req.body?.statusNotifications,
     });
     res.json({ smtp: status });
   });
@@ -8241,6 +8355,19 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
     res.json({ ok: true, message: `Email de test envoyé à ${to}.` });
+  });
+
+  app.post('/api/admin/settings/smtp/brevo-verify', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const apiKey = typeof req.body?.brevoApiKey === 'string' && req.body.brevoApiKey.trim()
+      ? req.body.brevoApiKey.trim()
+      : undefined;
+    const fromEmail = typeof req.body?.fromEmail === 'string'
+      ? req.body.fromEmail.trim()
+      : undefined;
+    const result = await verifyBrevoConfiguration({ apiKey, fromEmail });
+    res.json(result);
   });
 
   app.get('/api/admin/mail/templates', async (req, res) => {
@@ -8812,6 +8939,46 @@ export async function createApiApp(): Promise<express.Express> {
     res.json({ ok: true });
   });
 
+  app.post('/api/analytics/download', async (req, res) => {
+    const ip = getClientIp(req);
+    const rl = consumeRateLimit(`dl_event:${ip}`, 90, 60_000);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: 'Trop de requêtes' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawChannel = String(body.channel ?? 'providers').trim();
+    if (rawChannel !== 'providers' && rawChannel !== 'link_protect') {
+      res.status(400).json({ ok: false, error: 'Canal de téléchargement invalide' });
+      return;
+    }
+    const rawType = String(body.itemType ?? '').trim();
+    if (!['film', 'serie', 'anime', 'pinoy', 'custom'].includes(rawType)) {
+      res.status(400).json({ ok: false, error: 'Type de contenu invalide' });
+      return;
+    }
+    const itemId = String(body.itemId ?? '').trim().slice(0, 120);
+    const title = stripDangerousText(body.title ?? '', 160);
+    if (!itemId || !title) {
+      res.status(400).json({ ok: false, error: 'Paramètres manquants' });
+      return;
+    }
+    const auth = await resolveAuth(req).catch(() => null);
+    recordDownloadEvent({
+      channel: rawChannel,
+      provider: typeof body.provider === 'string' ? body.provider : null,
+      itemType: rawType as 'film' | 'serie' | 'anime' | 'pinoy' | 'custom',
+      itemId,
+      title,
+      poster: typeof body.poster === 'string' ? body.poster : null,
+      slug: typeof body.slug === 'string' ? body.slug : null,
+      moduleSlug: typeof body.moduleSlug === 'string' ? body.moduleSlug : null,
+      viewerKey: auth ? `u:${auth.user.id}` : null,
+      req,
+    });
+    res.json({ ok: true });
+  });
+
   app.get('/api/admin/analytics', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
@@ -8852,6 +9019,27 @@ export async function createApiApp(): Promise<express.Express> {
     const customStart = req.query.start ? String(req.query.start).slice(0, 10) : undefined;
     const customEnd = req.query.end ? String(req.query.end).slice(0, 10) : undefined;
     res.json(computePlayReport(period, customStart, customEnd));
+  });
+
+  app.get('/api/admin/analytics/downloads', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const rawPeriod = String(req.query.period ?? '7d');
+    const allowedPeriods: AnalyticsPeriodKey[] = [
+      'today',
+      'yesterday',
+      '7d',
+      '30d',
+      '90d',
+      'year',
+      'custom',
+    ];
+    const period: AnalyticsPeriodKey = allowedPeriods.includes(rawPeriod as AnalyticsPeriodKey)
+      ? (rawPeriod as AnalyticsPeriodKey)
+      : '7d';
+    const customStart = req.query.start ? String(req.query.start).slice(0, 10) : undefined;
+    const customEnd = req.query.end ? String(req.query.end).slice(0, 10) : undefined;
+    res.json(computeDownloadReport(period, customStart, customEnd));
   });
 
   app.get('/api/admin/analytics/realtime', async (req, res) => {
@@ -9548,6 +9736,20 @@ export async function createApiApp(): Promise<express.Express> {
       username: auth.user.username,
     });
 
+    if (auth.user.email) {
+      const origin = resolveAppOrigin(req);
+      const epText =
+        report.season && report.episode ? ` (S${report.season}·É${report.episode})` : '';
+      void sendBrokenReportStatusEmail({
+        to: auth.user.email,
+        username: auth.user.username,
+        itemTitle: `${report.itemTitle}${epText}`,
+        reason: report.reason,
+        status: report.status,
+        actionUrl: `${origin}${getContentDetailPath(report.itemType, report.itemId)}`,
+      }).catch(() => {});
+    }
+
     res.json({ ok: true, report });
   });
 
@@ -9603,6 +9805,18 @@ export async function createApiApp(): Promise<express.Express> {
       viewerKey,
     });
 
+    if (!result.merged && auth.user.email) {
+      const origin = resolveAppOrigin(req);
+      void sendContentRequestStatusEmail({
+        to: auth.user.email,
+        username: auth.user.username,
+        title: result.request.title,
+        mediaTypeLabel: TYPE_LABELS[result.request.mediaType] || 'Titre',
+        status: result.request.status,
+        actionUrl: `${origin}/demandes`,
+      }).catch(() => {});
+    }
+
     res.json({ ok: true, request: result.request, merged: result.merged });
   });
 
@@ -9633,6 +9847,30 @@ export async function createApiApp(): Promise<express.Express> {
     });
   });
 
+  async function resolveUserContactById(
+    userId: string
+  ): Promise<{ email?: string; username?: string }> {
+    const cleanId = String(userId || '').trim();
+    if (!cleanId) return {};
+    if (isSupabaseEnabled()) {
+      const adminSb = createAdminClient();
+      if (adminSb) {
+        const { data: uRes } = await adminSb.auth.admin
+          .getUserById(cleanId)
+          .catch(() => ({ data: null }));
+        if (uRes?.user) {
+          const email = uRes.user.email ?? undefined;
+          const meta = (uRes.user.user_metadata ?? {}) as Record<string, unknown>;
+          const username =
+            (typeof meta.username === 'string' && meta.username) || email?.split('@')[0];
+          return { email, username };
+        }
+      }
+    }
+    const localUser = db.users.find((u) => u.id === cleanId);
+    return localUser ? { email: localUser.email, username: localUser.username } : {};
+  }
+
   app.put('/api/admin/reports/:id', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
@@ -9647,26 +9885,39 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
 
-    if (
-      updated.userId &&
-      before?.status !== updated.status &&
-      (updated.status === 'resolved' || updated.status === 'rejected')
-    ) {
+    if (updated.userId && before?.status !== updated.status) {
       const epText =
         updated.season && updated.episode ? ` (S${updated.season}·É${updated.episode})` : '';
-      createNotification({
-        userId: updated.userId,
-        kind: 'admin_announcement',
-        title:
-          updated.status === 'resolved'
-            ? 'Signalement traité'
-            : 'Signalement examiné',
-        message:
-          updated.status === 'resolved'
-            ? `Votre signalement pour « ${updated.itemTitle}${epText} » a été corrigé.${updated.adminNote ? ` Note : ${updated.adminNote}` : ''}`
-            : `Votre signalement pour « ${updated.itemTitle}${epText} » a été fermé.${updated.adminNote ? ` Note : ${updated.adminNote}` : ''}`,
-        link: getContentDetailPath(updated.itemType, updated.itemId),
-      });
+      const detailPath = getContentDetailPath(updated.itemType, updated.itemId);
+      if (updated.status === 'resolved' || updated.status === 'rejected') {
+        createNotification({
+          userId: updated.userId,
+          kind: 'admin_announcement',
+          title:
+            updated.status === 'resolved'
+              ? 'Signalement traité'
+              : 'Signalement examiné',
+          message:
+            updated.status === 'resolved'
+              ? `Votre signalement pour « ${updated.itemTitle}${epText} » a été corrigé.${updated.adminNote ? ` Note : ${updated.adminNote}` : ''}`
+              : `Votre signalement pour « ${updated.itemTitle}${epText} » a été fermé.${updated.adminNote ? ` Note : ${updated.adminNote}` : ''}`,
+          link: detailPath,
+        });
+      }
+
+      const contact = await resolveUserContactById(updated.userId);
+      if (contact.email) {
+        const origin = resolveAppOrigin(req);
+        void sendBrokenReportStatusEmail({
+          to: contact.email,
+          username: contact.username || updated.username,
+          itemTitle: `${updated.itemTitle}${epText}`,
+          reason: updated.reason,
+          status: updated.status,
+          adminNote: updated.adminNote,
+          actionUrl: `${origin}${detailPath}`,
+        }).catch(() => {});
+      }
     }
 
     res.json({ report: updated });
@@ -9698,24 +9949,40 @@ export async function createApiApp(): Promise<express.Express> {
       return;
     }
 
-    if (
-      updated.userId &&
-      before?.status !== updated.status &&
-      (updated.status === 'added' || updated.status === 'rejected')
-    ) {
-      createNotification({
-        userId: updated.userId,
-        kind: 'admin_announcement',
-        title:
-          updated.status === 'added'
-            ? 'Titre ajouté au catalogue !'
-            : 'Mise à jour de votre demande',
-        message:
-          updated.status === 'added'
-            ? `Bonne nouvelle : « ${updated.title} » vient d’être ajouté au catalogue.${updated.adminNote ? ` ${updated.adminNote}` : ''}`
-            : `Votre demande pour « ${updated.title} » n’a pas pu être retenue.${updated.adminNote ? ` Raison : ${updated.adminNote}` : ''}`,
-        link: updated.resolvedItemUrl || '/demandes',
-      });
+    if (updated.userId && before?.status !== updated.status) {
+      const targetPath = updated.resolvedItemUrl || '/demandes';
+      if (updated.status === 'added' || updated.status === 'rejected') {
+        createNotification({
+          userId: updated.userId,
+          kind: 'admin_announcement',
+          title:
+            updated.status === 'added'
+              ? 'Titre ajouté au catalogue !'
+              : 'Mise à jour de votre demande',
+          message:
+            updated.status === 'added'
+              ? `Bonne nouvelle : « ${updated.title} » vient d’être ajouté au catalogue.${updated.adminNote ? ` ${updated.adminNote}` : ''}`
+              : `Votre demande pour « ${updated.title} » n’a pas pu être retenue.${updated.adminNote ? ` Raison : ${updated.adminNote}` : ''}`,
+          link: targetPath,
+        });
+      }
+
+      const contact = await resolveUserContactById(updated.userId);
+      if (contact.email) {
+        const origin = resolveAppOrigin(req);
+        const actionUrl = /^https?:\/\//i.test(targetPath)
+          ? targetPath
+          : `${origin}${targetPath.startsWith('/') ? '' : '/'}${targetPath}`;
+        void sendContentRequestStatusEmail({
+          to: contact.email,
+          username: contact.username || updated.username,
+          title: updated.title,
+          mediaTypeLabel: TYPE_LABELS[updated.mediaType] || 'Titre',
+          status: updated.status,
+          adminNote: updated.adminNote,
+          actionUrl,
+        }).catch(() => {});
+      }
     }
 
     res.json({ request: updated });
@@ -9999,19 +10266,16 @@ export async function createApiApp(): Promise<express.Express> {
             enabled: outcome.config.enabled,
             label: outcome.config.menuLabel,
           });
-    const dataset = await getTvDataset(false);
+    const stats = getTvStatsSnapshot();
+    if (outcome.config.enabled && stats.totalChannels === 0) {
+      // Warm IPTV dataset asynchronously so saving BO parameters never stalls behind upstream downloads
+      void getTvDataset(false).catch(() => {});
+    }
     bumpClientCacheVersion('Mise à jour TV en direct');
     res.json({
       config: outcome.config,
       navigation,
-      stats: {
-        totalChannels: dataset.channels.length,
-        countriesCount: dataset.countries.length,
-        categoriesCount: dataset.categories.length,
-        sourceStatus: dataset.sourceStatus,
-        lastUpdatedAt: dataset.fetchedAt,
-        error: dataset.error ?? null,
-      },
+      stats,
     });
   });
 
@@ -10112,7 +10376,7 @@ export async function createApiApp(): Promise<express.Express> {
   void hydrateModulesFromSupabase();
   void hydrateCoreSettingsFromSupabaseIfUnset();
 
-  // Global API error middleware (captures uncaught Express route exceptions without leaking stack traces)
+  // Global API error middleware (captures uncaught Express route exceptions & body parser errors cleanly)
   app.use(
     '/api',
     (
@@ -10121,21 +10385,57 @@ export async function createApiApp(): Promise<express.Express> {
       res: express.Response,
       _next: express.NextFunction
     ) => {
+      const errObj =
+        err && typeof err === 'object'
+          ? (err as { status?: unknown; statusCode?: unknown; type?: unknown })
+          : null;
+      const rawStatus = Number(errObj?.status ?? errObj?.statusCode);
+      const errType = typeof errObj?.type === 'string' ? errObj.type : '';
+
+      if (errType === 'entity.too.large' || rawStatus === 413) {
+        if (!res.headersSent) {
+          res.status(413).json({
+            error: 'La requête ou le fichier envoyé est trop volumineux (limite 4 Mo).',
+          });
+        }
+        return;
+      }
+
+      if (
+        (err instanceof SyntaxError && rawStatus === 400) ||
+        errType === 'entity.parse.failed'
+      ) {
+        if (!res.headersSent) {
+          res.status(400).json({ error: 'Format JSON de la requête invalide.' });
+        }
+        return;
+      }
+
+      const statusCode =
+        Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
       res.locals.errorLogged = true;
       recordErrorLog({
-        level: 'fatal',
+        level: statusCode >= 500 ? 'fatal' : 'warn',
         source: 'api',
         message: err instanceof Error ? err.message : 'Erreur interne non interceptée',
         stack: err instanceof Error ? err.stack ?? null : null,
         route: req.originalUrl,
         method: req.method,
-        statusCode: 500,
+        statusCode,
         userAgent: String(req.headers['user-agent'] ?? ''),
-        context: req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null,
+        context:
+          req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null,
         err,
       });
       if (!res.headersSent) {
-        res.status(500).json({ error: 'Erreur interne du serveur.' });
+        res.status(statusCode).json({
+          error:
+            statusCode >= 500
+              ? 'Erreur interne du serveur.'
+              : err instanceof Error
+                ? err.message
+                : 'Requête invalide.',
+        });
       }
     }
   );
@@ -10151,6 +10451,11 @@ async function startServer() {
   // FRONTEND SERVING
   // ─────────────────────────────────────────────────────────────────────────
   const httpServer = http.createServer(app);
+  // Keep persistent connections open longer than reverse-proxy/Cloudflare idle pools
+  // so Node does not close an idle socket mid-request (prevents upstream 520 resets).
+  httpServer.keepAliveTimeout = 75_000;
+  httpServer.headersTimeout = 80_000;
+  httpServer.requestTimeout = 120_000;
   const distPath = path.join(__dirname, 'dist');
   if (process.env.NODE_ENV === 'production' && fs.existsSync(distPath)) {
     const assetsPath = path.join(distPath, 'assets');

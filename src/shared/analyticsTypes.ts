@@ -198,3 +198,44 @@ export interface PlayReportPayload {
   mostPlayedSeries: TopPlayedItem[];
   mostPlayedMovies: TopPlayedItem[];
 }
+
+export type DownloadChannel = 'link_protect' | 'providers';
+
+export interface DownloadTimelinePoint {
+  bucket: string;
+  label: string;
+  fullLabel: string;
+  totalClicks: number;
+  linkProtectClicks: number;
+  providerClicks: number;
+}
+
+export interface TopDownloadedItem {
+  key: string;
+  itemType: 'film' | 'serie' | 'anime' | 'pinoy' | 'custom';
+  mediaKind: 'movie' | 'series';
+  itemId: string;
+  title: string;
+  poster: string | null;
+  path: string;
+  totalClicks: number;
+  linkProtectClicks: number;
+  providerClicks: number;
+  uniqueDownloaders: number;
+  providersBreakdown: Record<string, number>;
+}
+
+export interface DownloadReportPayload {
+  period: {
+    key: AnalyticsPeriodKey;
+    startDate: string;
+    endDate: string;
+  };
+  totalClicks: number;
+  linkProtectClicks: number;
+  providerClicks: number;
+  uniqueDownloaders: number;
+  timeline: DownloadTimelinePoint[];
+  topItems: TopDownloadedItem[];
+}
+

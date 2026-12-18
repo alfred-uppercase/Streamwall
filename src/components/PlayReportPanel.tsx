@@ -10,9 +10,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Calendar, Film, Play, Tv } from 'lucide-react';
+import { Calendar, Download, Film, Globe, Play, ShieldCheck, Tv, Users } from 'lucide-react';
 import { api } from '../lib/client';
-import type { AnalyticsPeriodKey, TopPlayedItem } from '../shared/analyticsTypes';
+import type {
+  AnalyticsPeriodKey,
+  TopDownloadedItem,
+  TopPlayedItem,
+} from '../shared/analyticsTypes';
 
 const PLAY_PERIOD_OPTIONS: { key: AnalyticsPeriodKey; label: string }[] = [
   { key: 'today', label: "Aujourd'hui" },
@@ -164,6 +168,8 @@ export function PlayReportPanel({
   const [localPeriod, setLocalPeriod] = useState<AnalyticsPeriodKey>('7d');
   const [localStart, setLocalStart] = useState<string>(sevenDaysAgoIso);
   const [localEnd, setLocalEnd] = useState<string>(todayIso);
+  const [dlKindFilter, setDlKindFilter] = useState<'all' | 'movie' | 'series'>('all');
+  const [dlSearch, setDlSearch] = useState('');
 
   const activePeriod = controlledPeriod ?? localPeriod;
   const activeStart = controlledStart ?? localStart;
@@ -185,7 +191,33 @@ export function PlayReportPanel({
     refetchInterval: 30_000,
   });
 
+  const downloadQuery = useQuery({
+    queryKey: [
+      'admin-download-report',
+      activePeriod,
+      activePeriod === 'custom' ? activeStart : '',
+      activePeriod === 'custom' ? activeEnd : '',
+    ],
+    queryFn: () =>
+      api.adminDownloadReport({
+        period: activePeriod,
+        start: activePeriod === 'custom' ? activeStart : undefined,
+        end: activePeriod === 'custom' ? activeEnd : undefined,
+      }),
+    refetchInterval: 30_000,
+  });
+
   const report = playQuery.data;
+  const downloadReport = downloadQuery.data;
+
+  const filteredDownloadItems: TopDownloadedItem[] = useMemo(() => {
+    const q = dlSearch.trim().toLowerCase();
+    return (downloadReport?.topItems ?? []).filter((item) => {
+      if (dlKindFilter !== 'all' && item.mediaKind !== dlKindFilter) return false;
+      if (q && !item.title.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [downloadReport?.topItems, dlKindFilter, dlSearch]);
 
   return (
     <div className="space-y-6">
@@ -374,6 +406,270 @@ export function PlayReportPanel({
           loading={playQuery.isLoading && !report}
         />
       </div>
+
+      {/* Download Report (Link Protect vs Providers) */}
+      <section className="rounded-xl border border-border bg-card p-5 space-y-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-3">
+          <div>
+            <h3 className="flex items-center gap-2 font-display text-lg font-semibold text-foreground">
+              <Download className="size-4 text-primary" />
+              <span>Téléchargements (Link Protect &amp; Providers)</span>
+            </h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Compteur réel sans double comptage Smartlink · Distinction Link Protect (1fichier) et Providers Download
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground tabular-nums">
+            <span>
+              Link Protect :{' '}
+              <strong className="font-semibold text-amber-400">
+                {formatNumber(downloadReport?.linkProtectClicks ?? 0)}
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Providers :{' '}
+              <strong className="font-semibold text-emerald-400">
+                {formatNumber(downloadReport?.providerClicks ?? 0)}
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-semibold text-foreground">
+              {formatNumber(downloadReport?.totalClicks ?? 0)} clics
+            </span>
+          </div>
+        </div>
+
+        {/* 4 Summary KPI Cards */}
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-lg border border-border bg-background/60 p-3.5">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Download className="size-3.5 text-primary" />
+              <span>Total téléchargements</span>
+            </div>
+            <p className="mt-1 font-display text-xl font-bold text-foreground tabular-nums">
+              {formatNumber(downloadReport?.totalClicks ?? 0)}
+            </p>
+          </div>
+          <div className="rounded-lg border border-border bg-background/60 p-3.5">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <ShieldCheck className="size-3.5 text-amber-400" />
+              <span>Link Protect (1fichier)</span>
+            </div>
+            <p className="mt-1 font-display text-xl font-bold text-amber-400 tabular-nums">
+              {formatNumber(downloadReport?.linkProtectClicks ?? 0)}
+            </p>
+          </div>
+          <div className="rounded-lg border border-border bg-background/60 p-3.5">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Globe className="size-3.5 text-emerald-400" />
+              <span>Providers Download</span>
+            </div>
+            <p className="mt-1 font-display text-xl font-bold text-emerald-400 tabular-nums">
+              {formatNumber(downloadReport?.providerClicks ?? 0)}
+            </p>
+          </div>
+          <div className="rounded-lg border border-border bg-background/60 p-3.5">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Users className="size-3.5 text-sky-400" />
+              <span>Personnes uniques</span>
+            </div>
+            <p className="mt-1 font-display text-xl font-bold text-foreground tabular-nums">
+              {formatNumber(downloadReport?.uniqueDownloaders ?? 0)}
+            </p>
+          </div>
+        </div>
+
+        {/* Downloads Area Chart */}
+        <div className="h-64 w-full sm:h-72">
+          {downloadQuery.isLoading && !downloadReport ? (
+            <div className="grid h-full place-items-center text-xs text-muted-foreground">
+              Chargement du graphique des téléchargements…
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart
+                data={downloadReport?.timeline ?? []}
+                margin={{ top: 10, right: 14, left: 0, bottom: 4 }}
+              >
+                <defs>
+                  <linearGradient id="dlProtectGradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.28} />
+                    <stop offset="95%" stopColor="#f59e0b" stopOpacity={0.03} />
+                  </linearGradient>
+                  <linearGradient id="dlProvidersGradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.28} />
+                    <stop offset="95%" stopColor="#10b981" stopOpacity={0.03} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="currentColor" strokeOpacity={0.08} />
+                <XAxis
+                  dataKey="label"
+                  stroke="currentColor"
+                  strokeOpacity={0.35}
+                  tick={{ fill: '#9ca3af', fontSize: 11 }}
+                  tickLine={false}
+                />
+                <YAxis
+                  allowDecimals={false}
+                  stroke="currentColor"
+                  strokeOpacity={0.35}
+                  tick={{ fill: '#9ca3af', fontSize: 11 }}
+                  tickLine={false}
+                  width={42}
+                />
+                <Tooltip
+                  content={({ active, payload }) => {
+                    if (!active || !payload?.length) return null;
+                    const pt = payload[0]?.payload as {
+                      fullLabel?: string;
+                      totalClicks?: number;
+                      linkProtectClicks?: number;
+                      providerClicks?: number;
+                    };
+                    return (
+                      <div className="rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-lg tabular-nums">
+                        <p className="font-semibold capitalize text-foreground">{pt.fullLabel}</p>
+                        <p className="mt-1 font-semibold text-foreground">
+                          {formatNumber(pt.totalClicks ?? 0)}{' '}
+                          {(pt.totalClicks ?? 0) > 1 ? 'téléchargements' : 'téléchargement'}
+                        </p>
+                        <p className="mt-0.5 text-amber-400">
+                          Link Protect : {formatNumber(pt.linkProtectClicks ?? 0)}
+                        </p>
+                        <p className="text-emerald-400">
+                          Providers : {formatNumber(pt.providerClicks ?? 0)}
+                        </p>
+                      </div>
+                    );
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="linkProtectClicks"
+                  name="Link Protect"
+                  stroke="#f59e0b"
+                  strokeWidth={2}
+                  fillOpacity={1}
+                  fill="url(#dlProtectGradient)"
+                />
+                <Area
+                  type="monotone"
+                  dataKey="providerClicks"
+                  name="Providers"
+                  stroke="#10b981"
+                  strokeWidth={2}
+                  fillOpacity={1}
+                  fill="url(#dlProvidersGradient)"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
+        {/* Filter & Per-Title Download Table */}
+        <div className="space-y-3 border-t border-border pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'Tous' },
+                  { id: 'movie', label: 'Films' },
+                  { id: 'series', label: 'Séries & Animes' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDlKindFilter(opt.id)}
+                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    dlKindFilter === opt.id
+                      ? 'bg-primary text-primary-foreground'
+                      : 'border border-border bg-background text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <input
+              type="search"
+              value={dlSearch}
+              onChange={(e) => setDlSearch(e.target.value)}
+              placeholder="Rechercher un titre téléchargé…"
+              className="h-8 w-full sm:w-64 rounded-lg border border-input bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+            />
+          </div>
+
+          {filteredDownloadItems.length === 0 ? (
+            <div className="py-10 text-center text-xs text-muted-foreground">
+              Aucun téléchargement enregistré sur cette période.
+            </div>
+          ) : (
+            <div className="max-h-[26rem] overflow-auto rounded-lg border border-border">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 border-b border-border bg-background/95 text-muted-foreground backdrop-blur-xs">
+                  <tr>
+                    <th className="py-2.5 pl-4 pr-3 font-medium">Film / Série</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Link Protect</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Providers</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Total clics</th>
+                    <th className="py-2.5 pl-3 pr-4 text-right font-medium">Personnes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {filteredDownloadItems.map((item) => {
+                    const providerEntries = Object.entries(item.providersBreakdown ?? {})
+                      .sort((a, b) => b[1] - a[1])
+                      .slice(0, 4);
+                    return (
+                      <tr key={item.key} className="hover:bg-accent/40">
+                        <td className="py-2.5 pl-4 pr-3">
+                          <Link
+                            to={item.path}
+                            className="group flex min-w-0 items-center gap-3 cursor-pointer"
+                          >
+                            <PlayPosterThumb
+                              src={item.poster}
+                              alt={item.title}
+                              kind={item.mediaKind}
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-foreground transition-colors group-hover:text-primary">
+                                {item.title}
+                              </p>
+                              <p className="truncate text-[11px] text-muted-foreground">
+                                {item.mediaKind === 'series' ? 'Série' : 'Film'}
+                                {providerEntries.length > 0 &&
+                                  ` · ${providerEntries
+                                    .map(([p, c]) => `${p}: ${c}`)
+                                    .join(' · ')}`}
+                              </p>
+                            </div>
+                          </Link>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-amber-400 tabular-nums whitespace-nowrap">
+                          {formatNumber(item.linkProtectClicks)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-400 tabular-nums whitespace-nowrap">
+                          {formatNumber(item.providerClicks)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-bold text-foreground tabular-nums whitespace-nowrap">
+                          {formatNumber(item.totalClicks)}
+                        </td>
+                        <td className="py-2.5 pl-3 pr-4 text-right font-mono text-muted-foreground tabular-nums whitespace-nowrap">
+                          {formatNumber(item.uniqueDownloaders)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

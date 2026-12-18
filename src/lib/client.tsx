@@ -83,6 +83,8 @@ import type {
 import type {
   AnalyticsDashboardPayload,
   AnalyticsPeriodKey,
+  DownloadChannel,
+  DownloadReportPayload,
   PlayReportPayload,
   RealtimePayload,
 } from '../shared/analyticsTypes';
@@ -338,6 +340,12 @@ export const api = {
     captchaToken: string;
     captchaAnswer: string;
     humanChecked: boolean;
+    meta?: {
+      itemType?: string;
+      itemId?: string;
+      title?: string;
+      poster?: string | null;
+    };
   }): Promise<ProtectedLinkUnlockResponse> => {
     const authToken = getStoredToken();
     const headers = new Headers({ 'Content-Type': 'application/json' });
@@ -897,6 +905,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ to }),
     }),
+  adminVerifyBrevo: (payload: { brevoApiKey?: string; fromEmail?: string }) =>
+    apiRequest<import('../shared/types').BrevoVerificationResult>(
+      '/api/admin/settings/smtp/brevo-verify',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
   adminEmailTemplates: () =>
     apiRequest<{ templates: EmailTemplateConfig[] }>('/api/admin/mail/templates'),
   adminSaveEmailTemplate: (
@@ -982,6 +998,12 @@ export const api = {
     if (params.end) p.set('end', params.end);
     return apiRequest<PlayReportPayload>(`/api/admin/analytics/plays?${p.toString()}`);
   },
+  adminDownloadReport: (params: { period: AnalyticsPeriodKey; start?: string; end?: string }) => {
+    const p = new URLSearchParams({ period: params.period });
+    if (params.start) p.set('start', params.start);
+    if (params.end) p.set('end', params.end);
+    return apiRequest<DownloadReportPayload>(`/api/admin/analytics/downloads?${p.toString()}`);
+  },
   adminRealtime: () => apiRequest<RealtimePayload>('/api/admin/analytics/realtime'),
   recordPlayEvent: (payload: {
     itemType: 'film' | 'serie' | 'anime' | 'pinoy' | 'custom';
@@ -994,6 +1016,27 @@ export const api = {
     void fetch('/api/analytics/play', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    }).catch(() => {});
+  },
+  recordDownloadEvent: (payload: {
+    channel: DownloadChannel;
+    provider?: string | null;
+    itemType: 'film' | 'serie' | 'anime' | 'pinoy' | 'custom';
+    itemId: string;
+    title: string;
+    poster?: string | null;
+    slug?: string | null;
+    moduleSlug?: string | null;
+  }) => {
+    const token = getStoredToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    void fetch('/api/analytics/download', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
       body: JSON.stringify(payload),
       keepalive: true,
     }).catch(() => {});

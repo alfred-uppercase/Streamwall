@@ -476,14 +476,22 @@ test('Security module enforces single-use SVG CAPTCHA, 3-attempt login lockout, 
 
   const sanitizedObj = sanitizeJsonPayload({
     safe: 'ok\0test',
+    nested: { label: 'valeur' },
     __proto__: { polluted: true },
     constructor: 'bad',
+    prototype: { bad: true },
   });
   assert.equal(sanitizedObj.blocked, false);
   const cleanRecord = sanitizedObj.clean as Record<string, unknown>;
   assert.equal(cleanRecord.safe, 'oktest');
   assert.equal(Object.prototype.hasOwnProperty.call(cleanRecord, '__proto__'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(cleanRecord, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanRecord, 'prototype'), false);
+  // Ensure Object.prototype remains intact so String(...) and .hasOwnProperty(...) never crash routes
+  assert.equal(typeof cleanRecord.hasOwnProperty, 'function');
+  assert.equal(cleanRecord.hasOwnProperty('safe'), true);
+  assert.equal(String(cleanRecord), '[object Object]');
+  assert.equal(String(cleanRecord.nested), '[object Object]');
 
   assert.equal(sanitizeSafeUrl('javascript:alert(1)'), null);
   assert.equal(sanitizeSafeUrl('https://streamwall.example/film/1'), 'https://streamwall.example/film/1');
@@ -2202,5 +2210,375 @@ test('billingStore manages CryptoPayr secrets, creates checkout safely, and veri
     assert.equal(getAdminPaymentSecretsStatus().cryptoPayrApiKeyConfigured, false);
   }
 });
+
+test('Brevo mailer detects unvalidated senders, authenticated domains, async rejections, and xsmtpsib keys', async () => {
+  const {
+    clearBrevoValidationCacheForTest,
+    getAdminSmtpStatus,
+    sendMail,
+    sendTestEmail,
+    updateAdminSmtpConfig,
+    verifyBrevoConfiguration,
+  } = await import('../src/server/mailer.ts');
+
+  const prev = getAdminSmtpStatus();
+  const realFetch = globalThis.fetch;
+  let smtpEmailPosts = 0;
+  let mockEventRejected = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === 'https://api.brevo.com/v3/senders') {
+      return new Response(
+        JSON.stringify({
+          senders: [{ id: 1, name: 'StreamWall', email: 'verified@gmail.com', active: true }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://api.brevo.com/v3/senders/domains') {
+      return new Response(
+        JSON.stringify({
+          domains: [
+            { domain_name: 'authed.example.com', authenticated: true, verified: true },
+            { domain_name: 'pending.example.com', authenticated: false, verified: false },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://api.brevo.com/v3/account') {
+      return new Response(JSON.stringify({ email: 'verified@gmail.com' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === 'https://api.brevo.com/v3/smtp/email') {
+      smtpEmailPosts += 1;
+      return new Response(JSON.stringify({ messageId: '<msg-brevo-unit-1>' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.startsWith('https://api.brevo.com/v3/smtp/statistics/events')) {
+      return new Response(
+        JSON.stringify({
+          events: mockEventRejected
+            ? [{ event: 'error', reason: 'Sending rejected by Brevo policy' }]
+            : [{ event: 'delivered' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    clearBrevoValidationCacheForTest();
+
+    // 1. xsmtpsib key rejected clearly
+    const smtpKeyCheck = await verifyBrevoConfiguration({
+      apiKey: 'xsmtpsib-wrong-key-type-unit',
+      fromEmail: 'verified@gmail.com',
+    });
+    assert.equal(smtpKeyCheck.ok, false);
+    assert.ok(smtpKeyCheck.error?.includes('xsmtpsib'));
+
+    // 2. Unvalidated sender rejected before sending & lists active sender
+    updateAdminSmtpConfig({
+      provider: 'brevo',
+      enabled: true,
+      brevoApiKey: 'xkeysib-unit-test-key-0001',
+      fromEmail: 'noreply@pending.example.com',
+      fromName: 'StreamWall',
+    });
+    const unvalidated = await sendTestEmail('user@example.com');
+    assert.equal(unvalidated.ok, false);
+    assert.equal(smtpEmailPosts, 0);
+    assert.ok(unvalidated.error?.includes('verified@gmail.com'));
+
+    // 3. Verified individual sender succeeds
+    updateAdminSmtpConfig({ fromEmail: 'StreamWall <verified@gmail.com>' });
+    const okSender = await sendTestEmail('user@example.com');
+    assert.equal(okSender.ok, true);
+    assert.equal(smtpEmailPosts, 1);
+
+    // 4. Authenticated domain sender succeeds on normal transactional sendMail
+    updateAdminSmtpConfig({ fromEmail: 'noreply@authed.example.com' });
+    const okDomain = await sendMail({
+      to: 'user@example.com',
+      subject: 'Verification',
+      html: '<p>Code</p>',
+      text: 'Code',
+    });
+    assert.equal(okDomain.ok, true);
+    assert.equal(smtpEmailPosts, 2);
+
+    // 5. Async rejection event in sendTestEmail is surfaced even after HTTP 201
+    mockEventRejected = true;
+    const asyncRejected = await sendTestEmail('user@example.com');
+    assert.equal(asyncRejected.ok, false);
+    assert.ok(asyncRejected.error?.includes('Sending rejected by Brevo policy'));
+  } finally {
+    globalThis.fetch = realFetch;
+    clearBrevoValidationCacheForTest();
+    updateAdminSmtpConfig({
+      provider: prev.provider,
+      enabled: prev.enabled,
+      fromName: prev.fromName,
+      fromEmail: prev.fromEmail,
+      clearBrevoApiKey: true,
+    });
+  }
+});
+
+test('Status notification emails respect admin toggles and active status lists', async () => {
+  const {
+    getAdminSmtpStatus,
+    sendBrokenReportStatusEmail,
+    sendContentRequestStatusEmail,
+    updateAdminSmtpConfig,
+  } = await import('../src/server/mailer.ts');
+
+  const prev = getAdminSmtpStatus();
+  const realFetch = globalThis.fetch;
+  const sentPayloads: Array<{ to: string[]; subject: string; html: string }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === 'https://api.resend.com/emails') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        to?: string[];
+        subject?: string;
+        html?: string;
+      };
+      sentPayloads.push({
+        to: body.to ?? [],
+        subject: body.subject ?? '',
+        html: body.html ?? '',
+      });
+      return new Response(JSON.stringify({ id: `resend-unit-${sentPayloads.length}` }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    updateAdminSmtpConfig({
+      provider: 'resend',
+      enabled: true,
+      resendApiKey: 're_unit_status_test_001',
+      fromEmail: 'noreply@example.com',
+      fromName: 'StreamWall',
+      statusNotifications: {
+        requestsEnabled: true,
+        requestStatuses: ['in_progress', 'added'],
+        reportsEnabled: true,
+        reportStatuses: ['resolved'],
+      },
+    });
+
+    // Excluded status ('pending') -> skipped
+    const skippedReq = await sendContentRequestStatusEmail({
+      to: 'membre@example.com',
+      username: 'Alice',
+      title: 'Dune 3',
+      mediaTypeLabel: 'Film',
+      status: 'pending',
+    });
+    assert.equal(skippedReq.skipped, true);
+    assert.equal(sentPayloads.length, 0);
+
+    // Included status ('added') -> sent
+    const sentReq = await sendContentRequestStatusEmail({
+      to: 'membre@example.com',
+      username: 'Alice',
+      title: 'Dune 3',
+      mediaTypeLabel: 'Film',
+      status: 'added',
+      adminNote: 'Disponible en VF',
+      actionUrl: 'https://exemple.com/film/10',
+    });
+    assert.equal(sentReq.ok, true);
+    assert.equal(sentReq.skipped, undefined);
+    assert.equal(sentPayloads.length, 1);
+    assert.ok(sentPayloads[0].to.includes('membre@example.com'));
+    assert.ok(sentPayloads[0].html.includes('Dune 3'));
+
+    // Excluded report status ('rejected') -> skipped
+    const skippedRep = await sendBrokenReportStatusEmail({
+      to: 'bob@example.com',
+      username: 'Bob',
+      itemTitle: 'Inception',
+      reason: 'Lecteur HS',
+      status: 'rejected',
+    });
+    assert.equal(skippedRep.skipped, true);
+    assert.equal(sentPayloads.length, 1);
+
+    // Included report status ('resolved') -> sent
+    const sentRep = await sendBrokenReportStatusEmail({
+      to: 'bob@example.com',
+      username: 'Bob',
+      itemTitle: 'Inception',
+      reason: 'Lecteur HS',
+      status: 'resolved',
+      adminNote: 'Nouveau lien HD actif',
+    });
+    assert.equal(sentRep.ok, true);
+    assert.equal(sentPayloads.length, 2);
+    assert.ok(sentPayloads[1].html.includes('Inception'));
+
+    // Master toggle disabled -> skipped even for active status
+    updateAdminSmtpConfig({
+      statusNotifications: {
+        requestsEnabled: false,
+        requestStatuses: ['in_progress', 'added'],
+        reportsEnabled: false,
+        reportStatuses: ['resolved'],
+      },
+    });
+    const disabledReq = await sendContentRequestStatusEmail({
+      to: 'membre@example.com',
+      username: 'Alice',
+      title: 'Dune 3',
+      mediaTypeLabel: 'Film',
+      status: 'added',
+    });
+    assert.equal(disabledReq.skipped, true);
+    assert.equal(sentPayloads.length, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+    updateAdminSmtpConfig({
+      provider: prev.provider,
+      enabled: prev.enabled,
+      fromName: prev.fromName,
+      fromEmail: prev.fromEmail,
+      clearResendApiKey: true,
+      statusNotifications: prev.statusNotifications,
+    });
+  }
+});
+
+test('Analytics download store separates link_protect vs providers, filters bots, and deduplicates downloaders', async () => {
+  const { computeDownloadReport, recordDownloadEvent } = await import(
+    '../src/server/analyticsStore.ts'
+  );
+
+  const day = '2026-12-17';
+  const before = computeDownloadReport('custom', day, day);
+
+  // Bot request must be ignored
+  const botAccepted = recordDownloadEvent({
+    channel: 'providers',
+    provider: 'uqload',
+    itemType: 'film',
+    itemId: '9524',
+    title: 'Film Unit Download',
+    viewerKey: 'u:bot-1',
+    dayOverride: day,
+    req: {
+      headers: { 'user-agent': 'python-requests/2.31.0' },
+    } as never,
+  });
+  assert.equal(botAccepted, false);
+
+  // 2 link_protect downloads from 2 users + 3 providers downloads from 2 users (1 overlapping)
+  assert.equal(
+    recordDownloadEvent({
+      channel: 'link_protect',
+      itemType: 'film',
+      itemId: '9524',
+      title: 'Film Unit Download',
+      viewerKey: 'u:user-a',
+      dayOverride: day,
+    }),
+    true
+  );
+  assert.equal(
+    recordDownloadEvent({
+      channel: 'link_protect',
+      itemType: 'film',
+      itemId: '9524',
+      title: 'Film Unit Download',
+      viewerKey: 'u:user-b',
+      dayOverride: day,
+    }),
+    true
+  );
+  assert.equal(
+    recordDownloadEvent({
+      channel: 'providers',
+      provider: 'uqload',
+      itemType: 'film',
+      itemId: '9524',
+      title: 'Film Unit Download',
+      viewerKey: 'u:user-a',
+      dayOverride: day,
+    }),
+    true
+  );
+  assert.equal(
+    recordDownloadEvent({
+      channel: 'providers',
+      provider: 'uqload',
+      itemType: 'film',
+      itemId: '9524',
+      title: 'Film Unit Download',
+      viewerKey: 'u:user-a',
+      dayOverride: day,
+    }),
+    true
+  );
+  assert.equal(
+    recordDownloadEvent({
+      channel: 'providers',
+      provider: 'playmogo',
+      itemType: 'film',
+      itemId: '9524',
+      title: 'Film Unit Download',
+      viewerKey: 'u:user-c',
+      dayOverride: day,
+    }),
+    true
+  );
+
+  // Series provider click from user-a
+  assert.equal(
+    recordDownloadEvent({
+      channel: 'providers',
+      provider: 'uqload',
+      itemType: 'serie',
+      itemId: '9781',
+      title: 'Toronto Unit Serie',
+      viewerKey: 'u:user-a',
+      dayOverride: day,
+    }),
+    true
+  );
+
+  const after = computeDownloadReport('custom', day, day);
+  assert.equal(after.totalClicks - before.totalClicks, 6);
+  assert.equal(after.linkProtectClicks - before.linkProtectClicks, 2);
+  assert.equal(after.providerClicks - before.providerClicks, 4);
+
+  const filmEntry = after.topItems.find((i) => i.itemType === 'film' && i.itemId === '9524');
+  assert.ok(filmEntry);
+  assert.equal(filmEntry.totalClicks, 5);
+  assert.equal(filmEntry.linkProtectClicks, 2);
+  assert.equal(filmEntry.providerClicks, 3);
+  assert.equal(filmEntry.uniqueDownloaders, 3);
+  assert.equal(filmEntry.providersBreakdown.uqload, 2);
+  assert.equal(filmEntry.providersBreakdown.playmogo, 1);
+
+  const serieEntry = after.topItems.find((i) => i.itemType === 'serie' && i.itemId === '9781');
+  assert.ok(serieEntry);
+  assert.equal(serieEntry.mediaKind, 'series');
+  assert.equal(serieEntry.providerClicks, 1);
+  assert.equal(serieEntry.linkProtectClicks, 0);
+});
+
 
 

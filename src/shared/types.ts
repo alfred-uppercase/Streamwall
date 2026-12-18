@@ -323,7 +323,16 @@ export type EmailTemplateKey =
   | 'password_change'
   | 'subscription_activated'
   | 'subscription_expired'
-  | 'password_reset';
+  | 'password_reset'
+  | 'request_status'
+  | 'report_status';
+
+export interface StatusEmailNotificationsConfig {
+  requestsEnabled: boolean;
+  requestStatuses: ContentRequestStatus[];
+  reportsEnabled: boolean;
+  reportStatuses: BrokenReportStatus[];
+}
 
 export interface EmailTemplateConfig {
   key: EmailTemplateKey;
@@ -374,6 +383,7 @@ export interface AdminSmtpSettings {
   fromName: string;
   fromEmail: string;
   requireSignupConfirmation: boolean;
+  statusNotifications?: StatusEmailNotificationsConfig;
 }
 
 export interface AdminSmtpStatus {
@@ -392,6 +402,25 @@ export interface AdminSmtpStatus {
   fromName: string;
   fromEmail: string;
   requireSignupConfirmation: boolean;
+  statusNotifications?: StatusEmailNotificationsConfig;
+}
+
+export interface BrevoSenderInfo {
+  email: string;
+  name: string;
+  active: boolean;
+}
+
+export interface BrevoVerificationResult {
+  ok: boolean;
+  keyValid: boolean;
+  senderValid: boolean;
+  fromEmail: string;
+  accountEmail: string | null;
+  activeSenders: BrevoSenderInfo[];
+  authenticatedDomains: string[];
+  message: string;
+  error?: string;
 }
 
 export type ThemeMode = 'dark' | 'light';

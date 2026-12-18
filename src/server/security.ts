@@ -147,12 +147,17 @@ export function sanitizeJsonPayload(value: unknown, depth = 0): { clean: unknown
     return { clean: arr, blocked: false };
   }
 
-  const out: Record<string, unknown> = Object.create(null);
+  const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     if (DANGEROUS_KEYS.has(k)) continue;
     const res = sanitizeJsonPayload(v, depth + 1);
     if (res.blocked) return { clean: null, blocked: true };
-    out[k] = res.clean;
+    Object.defineProperty(out, k, {
+      value: res.clean,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return { clean: out, blocked: false };
 }

@@ -6,10 +6,15 @@ import { readModuleSnapshot, writeModuleSnapshot } from './persistentDb.ts';
 import type {
   AdminSmtpSettings,
   AdminSmtpStatus,
+  BrevoSenderInfo,
+  BrevoVerificationResult,
+  BrokenReportStatus,
+  ContentRequestStatus,
   EmailProvider,
   EmailTemplateConfig,
   EmailTemplateKey,
   MailLogEntry,
+  StatusEmailNotificationsConfig,
 } from '../shared/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -17,6 +22,22 @@ const DATA_DIR = path.join(__dirname, '..', '..', '.data');
 const MAIL_FILE = path.join(DATA_DIR, 'tapenaka-mail.json');
 const TEMPLATES_FILE = path.join(DATA_DIR, 'tapenaka-mail-templates.json');
 const LOGS_FILE = path.join(DATA_DIR, 'tapenaka-mail-logs.json');
+
+const VALID_REQUEST_STATUSES: ContentRequestStatus[] = [
+  'pending',
+  'in_progress',
+  'added',
+  'rejected',
+];
+
+const VALID_REPORT_STATUSES: BrokenReportStatus[] = ['pending', 'resolved', 'rejected'];
+
+export const DEFAULT_STATUS_EMAIL_NOTIFICATIONS: StatusEmailNotificationsConfig = {
+  requestsEnabled: true,
+  requestStatuses: ['in_progress', 'added', 'rejected'],
+  reportsEnabled: true,
+  reportStatuses: ['resolved', 'rejected'],
+};
 
 interface StoredMailConfig {
   provider: EmailProvider;
@@ -31,6 +52,7 @@ interface StoredMailConfig {
   fromName: string;
   fromEmail: string;
   requireSignupConfirmation: boolean;
+  statusNotifications: StatusEmailNotificationsConfig;
 }
 
 let resolveSiteNameFn: () => Promise<string> = async () => 'StreamWall';
@@ -46,6 +68,41 @@ async function getActiveSiteName(): Promise<string> {
   } catch {
     return 'StreamWall';
   }
+}
+
+function cloneDefaultStatusNotifications(): StatusEmailNotificationsConfig {
+  return {
+    requestsEnabled: DEFAULT_STATUS_EMAIL_NOTIFICATIONS.requestsEnabled,
+    requestStatuses: [...DEFAULT_STATUS_EMAIL_NOTIFICATIONS.requestStatuses],
+    reportsEnabled: DEFAULT_STATUS_EMAIL_NOTIFICATIONS.reportsEnabled,
+    reportStatuses: [...DEFAULT_STATUS_EMAIL_NOTIFICATIONS.reportStatuses],
+  };
+}
+
+function normalizeStatusNotifications(
+  raw: unknown,
+  fallback: StatusEmailNotificationsConfig
+): StatusEmailNotificationsConfig {
+  if (!raw || typeof raw !== 'object') return fallback;
+  const obj = raw as Partial<StatusEmailNotificationsConfig>;
+  const reqStatuses = Array.isArray(obj.requestStatuses)
+    ? [...new Set(obj.requestStatuses)].filter((s): s is ContentRequestStatus =>
+        VALID_REQUEST_STATUSES.includes(s as ContentRequestStatus)
+      )
+    : [...fallback.requestStatuses];
+  const repStatuses = Array.isArray(obj.reportStatuses)
+    ? [...new Set(obj.reportStatuses)].filter((s): s is BrokenReportStatus =>
+        VALID_REPORT_STATUSES.includes(s as BrokenReportStatus)
+      )
+    : [...fallback.reportStatuses];
+  return {
+    requestsEnabled:
+      typeof obj.requestsEnabled === 'boolean' ? obj.requestsEnabled : fallback.requestsEnabled,
+    requestStatuses: reqStatuses,
+    reportsEnabled:
+      typeof obj.reportsEnabled === 'boolean' ? obj.reportsEnabled : fallback.reportsEnabled,
+    reportStatuses: repStatuses,
+  };
 }
 
 function defaultMailConfig(): StoredMailConfig {
@@ -66,6 +123,7 @@ function defaultMailConfig(): StoredMailConfig {
     fromName: (process.env.SMTP_FROM_NAME || 'StreamWall').trim(),
     fromEmail: (process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER || '').trim(),
     requireSignupConfirmation: true,
+    statusNotifications: cloneDefaultStatusNotifications(),
   };
 }
 
@@ -94,6 +152,10 @@ function loadMailConfig(): StoredMailConfig {
       fromName: typeof parsed.fromName === 'string' && parsed.fromName ? parsed.fromName : base.fromName,
       fromEmail: typeof parsed.fromEmail === 'string' ? parsed.fromEmail : base.fromEmail,
       requireSignupConfirmation: Boolean(parsed.requireSignupConfirmation),
+      statusNotifications: normalizeStatusNotifications(
+        parsed.statusNotifications,
+        base.statusNotifications
+      ),
     };
   }
   return defaultMailConfig();
@@ -116,6 +178,8 @@ export const EMAIL_TEMPLATE_KEYS: EmailTemplateKey[] = [
   'subscription_activated',
   'subscription_expired',
   'password_reset',
+  'request_status',
+  'report_status',
 ];
 
 const DEFAULT_EMAIL_COLORS = {
@@ -300,6 +364,62 @@ Saisissez ce code de vérification à 6 chiffres (valable 15 minutes) pour chois
       variables: ['code', 'username', 'email', 'site_name'],
       updatedAt: now,
     },
+    request_status: {
+      key: 'request_status',
+      label: 'Statut demande de titre',
+      description: 'Envoyé au demandeur lors de la création ou du changement de statut d’une demande de film/série (configurable dans Demandes).',
+      subject: 'Votre demande « {{request_title}} » : {{status_label}} — {{site_name}}',
+      heading: 'Mise à jour de votre demande',
+      body: `Bonjour {{username}},
+
+Le statut de votre demande d’ajout ({{media_type}}) pour « {{request_title}} » sur {{site_name}} est désormais : {{status_label}}.
+
+{{admin_note}}`,
+      ctaLabel: 'Voir sur {{site_name}}',
+      ...DEFAULT_EMAIL_COLORS,
+      useCustomHtml: false,
+      customHtml: '',
+      enabled: true,
+      variables: [
+        'username',
+        'email',
+        'request_title',
+        'media_type',
+        'status_label',
+        'admin_note',
+        'action_url',
+        'site_name',
+      ],
+      updatedAt: now,
+    },
+    report_status: {
+      key: 'report_status',
+      label: 'Statut signalement lecteur',
+      description: 'Envoyé au membre lors du suivi ou de la résolution d’un signalement de lien/lecteur cassé.',
+      subject: 'Signalement « {{item_title}} » : {{status_label}} — {{site_name}}',
+      heading: 'Suivi de votre signalement',
+      body: `Bonjour {{username}},
+
+Votre signalement concernant « {{item_title}} » (Motif : {{reason}}) sur {{site_name}} a maintenant le statut : {{status_label}}.
+
+{{admin_note}}`,
+      ctaLabel: 'Accéder à la fiche',
+      ...DEFAULT_EMAIL_COLORS,
+      useCustomHtml: false,
+      customHtml: '',
+      enabled: true,
+      variables: [
+        'username',
+        'email',
+        'item_title',
+        'reason',
+        'status_label',
+        'admin_note',
+        'action_url',
+        'site_name',
+      ],
+      updatedAt: now,
+    },
   };
 }
 
@@ -481,13 +601,278 @@ function maskSecret(val: string): string {
   return `${s.slice(0, 3)}••••••${s.slice(-3)}`;
 }
 
+function extractBareEmail(raw: string): string {
+  const s = String(raw ?? '').replace(/[\r\n\0]/g, '').trim();
+  const angleMatch = s.match(/<([^<>\s]+@[^<>\s]+)>/);
+  return (angleMatch ? angleMatch[1] : s).trim();
+}
+
 function resolveSenderEmail(): string {
-  const explicit = mailConfig.fromEmail.trim();
+  const explicit = extractBareEmail(mailConfig.fromEmail);
   if (explicit) return explicit;
   if (mailConfig.provider === 'smtp' && mailConfig.user.includes('@')) {
-    return mailConfig.user.trim();
+    return extractBareEmail(mailConfig.user);
   }
   return '';
+}
+
+const BREVO_CHECK_TTL_MS = 60_000;
+const brevoValidationCache = new Map<
+  string,
+  { checkedAt: number; result: BrevoVerificationResult & { sendersChecked: boolean } }
+>();
+
+export function clearBrevoValidationCacheForTest(): void {
+  brevoValidationCache.clear();
+}
+
+function isBrevoSenderAuthorized(
+  fromEmail: string,
+  activeSenders: BrevoSenderInfo[],
+  authenticatedDomains: string[]
+): boolean {
+  const lower = extractBareEmail(fromEmail).toLowerCase();
+  if (!lower || !lower.includes('@')) return false;
+  if (activeSenders.some((s) => s.active && s.email.toLowerCase() === lower)) {
+    return true;
+  }
+  const domain = lower.split('@')[1] || '';
+  if (!domain) return false;
+  return authenticatedDomains.some((d) => domain === d || domain.endsWith(`.${d}`));
+}
+
+async function inspectBrevoAccountAndSenders(params: {
+  apiKey: string;
+  fromEmail: string;
+  bypassCache?: boolean;
+}): Promise<BrevoVerificationResult & { sendersChecked: boolean }> {
+  const apiKey = params.apiKey.trim();
+  const fromEmail = extractBareEmail(params.fromEmail);
+  if (!apiKey) {
+    return {
+      ok: false,
+      keyValid: false,
+      senderValid: false,
+      fromEmail,
+      accountEmail: null,
+      activeSenders: [],
+      authenticatedDomains: [],
+      sendersChecked: false,
+      message: 'Clé API Brevo manquante.',
+      error: 'Clé API Brevo manquante.',
+    };
+  }
+  if (apiKey.startsWith('xsmtpsib-')) {
+    const msg =
+      'Vous avez saisi une clé SMTP Brevo (xsmtpsib-…). Pour Brevo API v3, utilisez une clé API v3 (xkeysib-…), ou utilisez cette clé dans « SMTP classique » avec smtp-relay.brevo.com (port 587).';
+    return {
+      ok: false,
+      keyValid: false,
+      senderValid: false,
+      fromEmail,
+      accountEmail: null,
+      activeSenders: [],
+      authenticatedDomains: [],
+      sendersChecked: false,
+      message: msg,
+      error: msg,
+    };
+  }
+
+  const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+  const cacheKey = `${keyHash}:${fromEmail.toLowerCase()}`;
+  const now = Date.now();
+  if (!params.bypassCache) {
+    const cached = brevoValidationCache.get(cacheKey);
+    if (cached && now - cached.checkedAt < BREVO_CHECK_TTL_MS && cached.result.senderValid) {
+      return cached.result;
+    }
+  }
+
+  const headers = {
+    'api-key': apiKey,
+    Accept: 'application/json',
+  };
+
+  let sendersRes: Response;
+  let domainsRes: Response | null = null;
+  let accountRes: Response | null = null;
+
+  try {
+    [sendersRes, domainsRes, accountRes] = await Promise.all([
+      fetch('https://api.brevo.com/v3/senders', { headers, signal: AbortSignal.timeout(8_000) }),
+      fetch('https://api.brevo.com/v3/senders/domains', { headers, signal: AbortSignal.timeout(8_000) }).catch(() => null),
+      fetch('https://api.brevo.com/v3/account', { headers, signal: AbortSignal.timeout(8_000) }).catch(() => null),
+    ]);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erreur réseau vers Brevo';
+    return {
+      ok: false,
+      keyValid: false,
+      senderValid: false,
+      fromEmail,
+      accountEmail: null,
+      activeSenders: [],
+      authenticatedDomains: [],
+      sendersChecked: false,
+      message: `Impossible de contacter api.brevo.com : ${msg}`,
+      error: `Impossible de contacter api.brevo.com : ${msg}`,
+    };
+  }
+
+  if (sendersRes.status === 401 || sendersRes.status === 403) {
+    const errText = await sendersRes.text().catch(() => '');
+    const hint =
+      sendersRes.status === 403
+        ? 'Clé API Brevo refusée (HTTP 403). Vérifiez la clé et « Sécurité → IP autorisées » dans votre compte Brevo.'
+        : 'Clé API Brevo invalide ou révoquée (HTTP 401).';
+    return {
+      ok: false,
+      keyValid: false,
+      senderValid: false,
+      fromEmail,
+      accountEmail: null,
+      activeSenders: [],
+      authenticatedDomains: [],
+      sendersChecked: true,
+      message: hint,
+      error: errText ? `${hint} (${errText.slice(0, 120)})` : hint,
+    };
+  }
+
+  let accountEmail: string | null = null;
+  if (accountRes?.ok) {
+    try {
+      const accJson = (await accountRes.json()) as { email?: string };
+      if (typeof accJson.email === 'string' && accJson.email.includes('@')) {
+        accountEmail = accJson.email.trim();
+      }
+    } catch {
+      // Ignore optional account parse error
+    }
+  }
+
+  type BrevoSendersPayload = { senders?: Array<{ email?: string; name?: string; active?: boolean }> };
+  type BrevoDomainsPayload = {
+    domains?: Array<{ domain_name?: string; domain?: string; authenticated?: boolean; verified?: boolean }>;
+  };
+
+  let sendersJson: BrevoSendersPayload | null = null;
+  if (sendersRes.ok) {
+    try {
+      sendersJson = (await sendersRes.json()) as BrevoSendersPayload;
+    } catch {
+      sendersJson = null;
+    }
+  }
+
+  let domainsJson: BrevoDomainsPayload | null = null;
+  if (domainsRes?.ok) {
+    try {
+      domainsJson = (await domainsRes.json()) as BrevoDomainsPayload;
+    } catch {
+      domainsJson = null;
+    }
+  }
+
+  const hasSendersArray = Array.isArray(sendersJson?.senders);
+  if (!hasSendersArray) {
+    return {
+      ok: sendersRes.ok,
+      keyValid: sendersRes.ok,
+      senderValid: true,
+      fromEmail,
+      accountEmail,
+      activeSenders: [],
+      authenticatedDomains: [],
+      sendersChecked: false,
+      message: sendersRes.ok
+        ? 'Clé Brevo accessible.'
+        : `Vérification Brevo indisponible (HTTP ${sendersRes.status}).`,
+      ...(sendersRes.ok ? {} : { error: `Vérification Brevo indisponible (HTTP ${sendersRes.status}).` }),
+    };
+  }
+
+  const activeSenders: BrevoSenderInfo[] = (sendersJson?.senders ?? [])
+    .filter((s) => typeof s.email === 'string' && s.email.includes('@'))
+    .map((s) => ({
+      email: String(s.email).trim(),
+      name: String(s.name || '').trim(),
+      active: s.active !== false,
+    }));
+
+  const authenticatedDomains: string[] = (domainsJson?.domains ?? [])
+    .filter((d) => d.authenticated === true || d.verified === true)
+    .map((d) => String(d.domain_name || d.domain || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  const onlyActiveEmails = activeSenders.filter((s) => s.active).map((s) => s.email);
+
+  if (!fromEmail || !fromEmail.includes('@')) {
+    const msg =
+      onlyActiveEmails.length > 0
+        ? `Renseignez un email d’expéditeur. Expéditeur(s) déjà validé(s) sur Brevo : ${onlyActiveEmails.join(', ')}.`
+        : 'Renseignez un email d’expéditeur validé dans Brevo.';
+    return {
+      ok: false,
+      keyValid: true,
+      senderValid: false,
+      fromEmail,
+      accountEmail,
+      activeSenders,
+      authenticatedDomains,
+      sendersChecked: true,
+      message: msg,
+      error: msg,
+    };
+  }
+
+  const senderValid = isBrevoSenderAuthorized(fromEmail, activeSenders, authenticatedDomains);
+  if (!senderValid) {
+    const domainPart = fromEmail.split('@')[1] || '';
+    const activeHint =
+      onlyActiveEmails.length > 0
+        ? ` Expéditeur(s) déjà validé(s) dans votre compte Brevo : ${onlyActiveEmails.join(', ')}.`
+        : ' Aucun expéditeur individuel n’est encore validé dans votre compte Brevo.';
+    const msg = `L’expéditeur « ${fromEmail} » n’est pas validé dans Brevo (Brevo accepte la requête en HTTP 201 puis rejette l’email en arrière-plan). Validez « ${fromEmail} » dans Brevo → Expéditeurs, domaines et IP (ou authentifiez le domaine « ${domainPart} »).${activeHint}`;
+    return {
+      ok: false,
+      keyValid: true,
+      senderValid: false,
+      fromEmail,
+      accountEmail,
+      activeSenders,
+      authenticatedDomains,
+      sendersChecked: true,
+      message: msg,
+      error: msg,
+    };
+  }
+
+  const okResult: BrevoVerificationResult & { sendersChecked: boolean } = {
+    ok: true,
+    keyValid: true,
+    senderValid: true,
+    fromEmail,
+    accountEmail,
+    activeSenders,
+    authenticatedDomains,
+    sendersChecked: true,
+    message: `Clé Brevo valide et expéditeur « ${fromEmail} » autorisé.`,
+  };
+  brevoValidationCache.set(cacheKey, { checkedAt: now, result: okResult });
+  return okResult;
+}
+
+export async function verifyBrevoConfiguration(override?: {
+  apiKey?: string;
+  fromEmail?: string;
+}): Promise<BrevoVerificationResult> {
+  const apiKey = (override?.apiKey ?? mailConfig.brevoApiKey).trim();
+  const fromEmail = extractBareEmail(override?.fromEmail ?? resolveSenderEmail());
+  const full = await inspectBrevoAccountAndSenders({ apiKey, fromEmail, bypassCache: true });
+  const { sendersChecked: _ignored, ...publicResult } = full;
+  return publicResult;
 }
 
 export function isSmtpReady(): boolean {
@@ -507,6 +892,13 @@ export function shouldRequireSignupConfirmation(): boolean {
   return isSmtpReady() && Boolean(mailConfig.requireSignupConfirmation);
 }
 
+export function getStatusEmailNotificationsConfig(): StatusEmailNotificationsConfig {
+  return normalizeStatusNotifications(
+    mailConfig.statusNotifications,
+    cloneDefaultStatusNotifications()
+  );
+}
+
 export function getAdminSmtpStatus(): AdminSmtpStatus {
   return {
     provider: mailConfig.provider,
@@ -524,6 +916,7 @@ export function getAdminSmtpStatus(): AdminSmtpStatus {
     fromName: mailConfig.fromName || 'StreamWall',
     fromEmail: mailConfig.fromEmail,
     requireSignupConfirmation: mailConfig.requireSignupConfirmation,
+    statusNotifications: getStatusEmailNotificationsConfig(),
   };
 }
 
@@ -579,8 +972,15 @@ export function updateAdminSmtpConfig(patch: Partial<AdminSmtpSettings>): AdminS
   if (typeof patch.requireSignupConfirmation === 'boolean') {
     mailConfig.requireSignupConfirmation = patch.requireSignupConfirmation;
   }
+  if (patch.statusNotifications !== undefined) {
+    mailConfig.statusNotifications = normalizeStatusNotifications(
+      patch.statusNotifications,
+      mailConfig.statusNotifications
+    );
+  }
 
   saveMailConfig(mailConfig);
+  brevoValidationCache.clear();
   return getAdminSmtpStatus();
 }
 
@@ -635,9 +1035,11 @@ async function sendViaBrevo(params: {
   text: string;
   fromAddr: string;
   senderName: string;
+  isTest?: boolean;
 }): Promise<{ ok: boolean; error?: string; messageId?: string | null }> {
   const apiKey = mailConfig.brevoApiKey.trim();
-  if (!apiKey || !params.fromAddr) {
+  const fromEmail = extractBareEmail(params.fromAddr);
+  if (!apiKey || !fromEmail) {
     return { ok: false, error: 'Clé API Brevo ou email d’expéditeur manquant.' };
   }
   if (apiKey.startsWith('xsmtpsib-')) {
@@ -647,6 +1049,22 @@ async function sendViaBrevo(params: {
         'Vous avez saisi une clé SMTP Brevo (xsmtpsib-…). Pour Brevo API v3, utilisez une clé API v3 (xkeysib-…), ou utilisez cette clé dans « SMTP classique » avec smtp-relay.brevo.com (port 587).',
     };
   }
+
+  const preflight = await inspectBrevoAccountAndSenders({
+    apiKey,
+    fromEmail,
+    bypassCache: Boolean(params.isTest),
+  });
+  if (preflight.sendersChecked && (!preflight.keyValid || !preflight.senderValid)) {
+    return {
+      ok: false,
+      error: preflight.error || preflight.message,
+    };
+  }
+
+  const cleanSenderName =
+    (params.senderName || 'StreamWall').replace(/[\r\n<>"]/g, '').trim() || 'StreamWall';
+
   const res = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     headers: {
@@ -655,8 +1073,8 @@ async function sendViaBrevo(params: {
       Accept: 'application/json',
     },
     body: JSON.stringify({
-      sender: { name: params.senderName || 'StreamWall', email: params.fromAddr },
-      to: [{ email: params.to }],
+      sender: { name: cleanSenderName, email: fromEmail },
+      to: [{ email: extractBareEmail(params.to) || params.to.trim() }],
       subject: params.subject,
       htmlContent: params.html,
       textContent: params.text || params.subject,
@@ -677,7 +1095,42 @@ async function sendViaBrevo(params: {
       error: msg || `Brevo HTTP ${res.status}`,
     };
   }
-  return { ok: true, messageId: json.messageId ?? null };
+
+  const messageId = json.messageId ?? null;
+  if (params.isTest && messageId) {
+    try {
+      const delayMs = process.env.NODE_ENV === 'test' || process.env.TAPENAKA_SILENT_LOGS === '1' ? 10 : 1_200;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const evRes = await fetch(
+        `https://api.brevo.com/v3/smtp/statistics/events?messageId=${encodeURIComponent(messageId)}&limit=5`,
+        {
+          headers: { 'api-key': apiKey, Accept: 'application/json' },
+          signal: AbortSignal.timeout(4_000),
+        }
+      );
+      if (evRes.ok) {
+        const evJson = (await evRes.json()) as {
+          events?: Array<{ event?: string; reason?: string }>;
+        };
+        const rejected = (evJson.events ?? []).find((ev) =>
+          ['error', 'blocked', 'hard_bounce', 'invalid'].includes(String(ev.event || '').toLowerCase())
+        );
+        if (rejected) {
+          return {
+            ok: false,
+            messageId,
+            error: rejected.reason
+              ? `Rejeté par Brevo : ${rejected.reason}`
+              : `Rejeté par Brevo (${rejected.event})`,
+          };
+        }
+      }
+    } catch {
+      // Best-effort event verification only
+    }
+  }
+
+  return { ok: true, messageId };
 }
 
 async function sendViaSmtp(params: {
@@ -772,7 +1225,12 @@ export async function sendMail(params: {
     if (mailConfig.provider === 'resend') {
       outcome = await sendViaResend({ ...params, fromAddr, senderName });
     } else if (mailConfig.provider === 'brevo') {
-      outcome = await sendViaBrevo({ ...params, fromAddr, senderName });
+      outcome = await sendViaBrevo({
+        ...params,
+        fromAddr,
+        senderName,
+        isTest: templateKey === 'test',
+      });
     } else {
       outcome = await sendViaSmtp({ ...params, fromAddr, senderName });
     }
@@ -1127,6 +1585,115 @@ export async function sendSubscriptionExpiredEmail(params: {
   });
 }
 
+const REQUEST_STATUS_LABELS: Record<ContentRequestStatus, string> = {
+  pending: 'En attente',
+  in_progress: 'En cours d’ajout',
+  added: 'Ajouté au catalogue',
+  rejected: 'Non disponible',
+};
+
+const REPORT_STATUS_LABELS: Record<BrokenReportStatus, string> = {
+  pending: 'En attente',
+  resolved: 'Corrigé / Résolu',
+  rejected: 'Rejeté / Fermé',
+};
+
+export async function sendContentRequestStatusEmail(params: {
+  to: string;
+  username: string;
+  title: string;
+  mediaTypeLabel: string;
+  status: ContentRequestStatus;
+  adminNote?: string;
+  actionUrl?: string;
+}): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+  const cfg = getStatusEmailNotificationsConfig();
+  if (!cfg.requestsEnabled || !cfg.requestStatuses.includes(params.status)) {
+    return { ok: true, skipped: true };
+  }
+  if (!isSmtpReady()) {
+    return { ok: false, skipped: true };
+  }
+  const to = extractBareEmail(params.to);
+  if (!to || !to.includes('@')) {
+    return { ok: false, skipped: true };
+  }
+
+  const cleanNote = String(params.adminNote ?? '').trim();
+  const formattedNote = cleanNote ? `Message de l’équipe : ${cleanNote}` : '';
+  const ctaUrl = params.actionUrl?.trim() || undefined;
+  const rendered = await renderTemplateContent(
+    'request_status',
+    {
+      username: params.username || 'Membre',
+      email: to,
+      request_title: params.title,
+      media_type: params.mediaTypeLabel || 'Titre',
+      status_label: REQUEST_STATUS_LABELS[params.status] || params.status,
+      admin_note: formattedNote,
+      action_url: ctaUrl || '',
+      app_url: ctaUrl || '',
+    },
+    ctaUrl
+  );
+  if (!rendered.enabled) return { ok: true, skipped: true };
+  return sendMail({
+    to,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    templateKey: 'request_status',
+  });
+}
+
+export async function sendBrokenReportStatusEmail(params: {
+  to: string;
+  username: string;
+  itemTitle: string;
+  reason: string;
+  status: BrokenReportStatus;
+  adminNote?: string;
+  actionUrl?: string;
+}): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+  const cfg = getStatusEmailNotificationsConfig();
+  if (!cfg.reportsEnabled || !cfg.reportStatuses.includes(params.status)) {
+    return { ok: true, skipped: true };
+  }
+  if (!isSmtpReady()) {
+    return { ok: false, skipped: true };
+  }
+  const to = extractBareEmail(params.to);
+  if (!to || !to.includes('@')) {
+    return { ok: false, skipped: true };
+  }
+
+  const cleanNote = String(params.adminNote ?? '').trim();
+  const formattedNote = cleanNote ? `Note de résolution : ${cleanNote}` : '';
+  const ctaUrl = params.actionUrl?.trim() || undefined;
+  const rendered = await renderTemplateContent(
+    'report_status',
+    {
+      username: params.username || 'Membre',
+      email: to,
+      item_title: params.itemTitle,
+      reason: params.reason || 'Lecteur défaillant',
+      status_label: REPORT_STATUS_LABELS[params.status] || params.status,
+      admin_note: formattedNote,
+      action_url: ctaUrl || '',
+      app_url: ctaUrl || '',
+    },
+    ctaUrl
+  );
+  if (!rendered.enabled) return { ok: true, skipped: true };
+  return sendMail({
+    to,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    templateKey: 'report_status',
+  });
+}
+
 export async function sendPasswordResetEmail(params: {
   to: string;
   username?: string;
@@ -1165,6 +1732,16 @@ export async function sendTemplateTestEmail(params: {
     expires_at: `jusqu’au ${new Date(Date.now() + 30 * 86_400_000).toLocaleDateString('fr-FR')}`,
     expired_at: new Date().toLocaleDateString('fr-FR'),
     renew_url: `${baseUrl}/abonnement`,
+    request_title: 'Dune : Deuxième Partie',
+    media_type: 'Film',
+    status_label: params.templateKey === 'report_status' ? 'Corrigé / Résolu' : 'Ajouté au catalogue',
+    admin_note:
+      params.templateKey === 'report_status'
+        ? 'Note de résolution : Nouveau lecteur HD mis en ligne.'
+        : 'Message de l’équipe : Disponible dès maintenant en VF et VOSTFR.',
+    item_title: 'The Last of Us (S1·É3)',
+    reason: 'Lien mort / Lecture impossible',
+    action_url: `${baseUrl}/demandes`,
   };
   const isCodeTpl = codeTemplates.includes(params.templateKey);
   const tpl = getEmailTemplate(params.templateKey);
@@ -1172,10 +1749,17 @@ export async function sendTemplateTestEmail(params: {
     isCodeTpl && !tpl.body.includes('{{code}}') && !(tpl.useCustomHtml && tpl.customHtml.includes('{{code}}'))
       ? buildCodeBoxHtml(sampleCode, tpl.accentColor)
       : undefined;
+  const ctaUrl = isCodeTpl
+    ? undefined
+    : params.templateKey === 'request_status'
+      ? `${baseUrl}/demandes`
+      : params.templateKey === 'report_status'
+        ? `${baseUrl}/film/9524`
+        : baseUrl;
   const rendered = await renderTemplateContent(
     params.templateKey,
     sampleVars,
-    isCodeTpl ? undefined : baseUrl,
+    ctaUrl,
     extraHtml
   );
   return sendMail({
