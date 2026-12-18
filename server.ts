@@ -475,6 +475,10 @@ interface DatabaseShape {
     film_download_message?: string;
     site_name?: string;
     favicon_url?: string;
+    logo_mode?: 'text' | 'image';
+    logo_text?: string;
+    logo_url?: string;
+    logo_height?: number;
     show_top_week_plays?: boolean;
     runtime_mode?: RuntimeMode;
     inspect_redirect_url?: string;
@@ -917,6 +921,10 @@ function createSeedDb(): DatabaseShape {
       film_download_message: ENV_FILM_DOWNLOAD_MESSAGE,
       site_name: 'StreamWall',
       favicon_url: '/favicon.ico',
+      logo_mode: 'text',
+      logo_text: 'StreamWall',
+      logo_url: '',
+      logo_height: 32,
       players: { ...DEFAULT_PLAYERS },
     },
     users: [
@@ -1138,6 +1146,10 @@ function createFreshInstallDb(): DatabaseShape {
       film_download_message: ENV_FILM_DOWNLOAD_MESSAGE,
       site_name: 'StreamWall',
       favicon_url: '/favicon.ico',
+      logo_mode: 'text',
+      logo_text: 'StreamWall',
+      logo_url: '',
+      logo_height: 32,
       runtime_mode: 'debug',
       inspect_redirect_url: 'https://www.google.com',
       players: { ...DEFAULT_PLAYERS },
@@ -1256,6 +1268,10 @@ async function hydrateCoreSettingsFromSupabaseIfUnset(): Promise<void> {
     'film_download_message',
     'site_name',
     'favicon_url',
+    'logo_mode',
+    'logo_text',
+    'logo_url',
+    'logo_height',
     'show_top_week_plays',
     ...PLAYER_KEYS,
   ]);
@@ -1292,6 +1308,23 @@ async function hydrateCoreSettingsFromSupabaseIfUnset(): Promise<void> {
   fillIfEmpty(db.settings.favicon_url, remote.favicon_url, (v) => {
     db.settings.favicon_url = v;
   });
+  if (!db.settings.logo_mode && (remote.logo_mode === 'image' || remote.logo_mode === 'text')) {
+    db.settings.logo_mode = remote.logo_mode;
+    dirty = true;
+  }
+  fillIfEmpty(db.settings.logo_text, remote.logo_text, (v) => {
+    db.settings.logo_text = v;
+  });
+  fillIfEmpty(db.settings.logo_url, remote.logo_url, (v) => {
+    db.settings.logo_url = v;
+  });
+  if (db.settings.logo_height === undefined && remote.logo_height) {
+    const n = Number(remote.logo_height);
+    if (Number.isFinite(n)) {
+      db.settings.logo_height = normalizeLogoHeight(n);
+      dirty = true;
+    }
+  }
   if (
     db.settings.show_top_week_plays === undefined &&
     (remote.show_top_week_plays === 'true' || remote.show_top_week_plays === 'false')
@@ -1514,9 +1547,30 @@ async function getPlayerTemplates(): Promise<PlayerTemplates> {
 
 const DEFAULT_INSPECT_REDIRECT_URL = 'https://www.google.com';
 
+const ALLOWED_LOGO_HEIGHTS = [24, 28, 32, 36, 40, 44, 48, 56] as const;
+
+function normalizeLogoHeight(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 32;
+  let closest: number = ALLOWED_LOGO_HEIGHTS[2];
+  let minDiff = Infinity;
+  for (const candidate of ALLOWED_LOGO_HEIGHTS) {
+    const diff = Math.abs(num - candidate);
+    if (diff < minDiff) {
+      minDiff = diff;
+      closest = candidate;
+    }
+  }
+  return closest;
+}
+
 const DEFAULT_SITE_CONFIG: SiteConfig = {
   siteName: 'StreamWall',
   faviconUrl: '/favicon.ico',
+  logoMode: 'text',
+  logoText: 'StreamWall',
+  logoUrl: '',
+  logoHeight: 32,
   showTopWeekPlays: true,
 };
 
@@ -1570,9 +1624,20 @@ function getInspectRedirectUrl(): string {
 
 async function getSiteConfig(): Promise<SiteConfig> {
   const guestPlayerNotice = getGuestPlayerNotice();
+  const siteName =
+    (db.settings.site_name || DEFAULT_SITE_CONFIG.siteName).trim() || DEFAULT_SITE_CONFIG.siteName;
+  const logoText = (db.settings.logo_text || siteName).trim() || siteName;
+  const logoUrl = (db.settings.logo_url || '').trim();
+  const logoMode = db.settings.logo_mode === 'image' && logoUrl ? 'image' : 'text';
   return {
-    siteName: (db.settings.site_name || DEFAULT_SITE_CONFIG.siteName).trim() || DEFAULT_SITE_CONFIG.siteName,
-    faviconUrl: (db.settings.favicon_url || DEFAULT_SITE_CONFIG.faviconUrl).trim() || DEFAULT_SITE_CONFIG.faviconUrl,
+    siteName,
+    faviconUrl:
+      (db.settings.favicon_url || DEFAULT_SITE_CONFIG.faviconUrl).trim() ||
+      DEFAULT_SITE_CONFIG.faviconUrl,
+    logoMode,
+    logoText,
+    logoUrl,
+    logoHeight: normalizeLogoHeight(db.settings.logo_height ?? DEFAULT_SITE_CONFIG.logoHeight),
     showTopWeekPlays: db.settings.show_top_week_plays !== false,
     guestPlayerNotice,
     setupRequired: !isSetupCompleted(),
@@ -1784,6 +1849,14 @@ const FAVICON_MIME_BY_EXT: Record<string, string> = {
   webp: 'image/webp',
 };
 
+const LOGO_MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png',
+  svg: 'image/svg+xml',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+};
+
 function findUploadedFaviconFile(): { filePath: string; contentType: string } | null {
   try {
     if (!fs.existsSync(DATA_DIR)) return null;
@@ -1791,6 +1864,21 @@ function findUploadedFaviconFile(): { filePath: string; contentType: string } | 
       const candidate = path.join(DATA_DIR, `tapenaka-favicon.${ext}`);
       if (fs.existsSync(candidate)) {
         return { filePath: candidate, contentType: FAVICON_MIME_BY_EXT[ext] };
+      }
+    }
+  } catch {
+    // Ignore fs errors
+  }
+  return null;
+}
+
+function findUploadedLogoFile(): { filePath: string; contentType: string } | null {
+  try {
+    if (!fs.existsSync(DATA_DIR)) return null;
+    for (const ext of Object.keys(LOGO_MIME_BY_EXT)) {
+      const candidate = path.join(DATA_DIR, `tapenaka-logo.${ext}`);
+      if (fs.existsSync(candidate)) {
+        return { filePath: candidate, contentType: LOGO_MIME_BY_EXT[ext] };
       }
     }
   } catch {
@@ -7854,6 +7942,23 @@ export async function createApiApp(): Promise<express.Express> {
     res.status(404).end();
   });
 
+  app.get('/api/site/logo', (_req, res) => {
+    const uploaded = findUploadedLogoFile();
+    if (uploaded) {
+      res
+        .status(200)
+        .setHeader('content-type', uploaded.contentType)
+        .setHeader('x-content-type-options', 'nosniff')
+        .setHeader('cache-control', 'public, max-age=300');
+      if (uploaded.contentType === 'image/svg+xml') {
+        res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'");
+      }
+      res.send(fs.readFileSync(uploaded.filePath));
+      return;
+    }
+    res.status(404).end();
+  });
+
   app.get('/api/admin/checklist', async (req, res) => {
     const auth = await requireAdmin(req, res);
     if (!auth) return;
@@ -8148,8 +8253,107 @@ export async function createApiApp(): Promise<express.Express> {
       }
     }
 
+    let nextLogoUrl = current.logoUrl || '';
+    const logoUploadDataUrl =
+      typeof req.body?.logoUploadDataUrl === 'string' ? req.body.logoUploadDataUrl.trim() : '';
+
+    if (logoUploadDataUrl) {
+      const m = logoUploadDataUrl.match(
+        /^data:image\/(png|svg\+xml|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i
+      );
+      if (!m) {
+        res.status(400).json({
+          error: 'Format de logo non supporté. Utilisez PNG, SVG, JPG ou WEBP.',
+        });
+        return;
+      }
+      const mimeSub = m[1].toLowerCase();
+      const ext = mimeSub === 'svg+xml' ? 'svg' : mimeSub === 'jpeg' ? 'jpg' : mimeSub;
+      const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+      if (buf.length === 0 || buf.length > 1_500_000) {
+        res.status(400).json({ error: 'Le fichier logo doit faire moins de 1,5 Mo.' });
+        return;
+      }
+      if (ext === 'svg') {
+        const svgText = buf.toString('utf8');
+        if (/<\s*script\b|\bon[a-z]+\s*=|javascript\s*:|<\s*foreignObject\b/i.test(svgText)) {
+          res.status(400).json({
+            error: 'Le fichier SVG contient des éléments actifs non autorisés.',
+          });
+          return;
+        }
+      }
+      try {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        for (const oldExt of Object.keys(LOGO_MIME_BY_EXT)) {
+          const oldPath = path.join(DATA_DIR, `tapenaka-logo.${oldExt}`);
+          if (fs.existsSync(oldPath)) {
+            try {
+              fs.unlinkSync(oldPath);
+            } catch {
+              // Ignore cleanup failure
+            }
+          }
+        }
+        fs.writeFileSync(path.join(DATA_DIR, `tapenaka-logo.${ext}`), buf);
+      } catch (err) {
+        recordErrorLog({
+          level: 'error',
+          source: 'api',
+          message: 'Échec écriture logo sur disque',
+          route: req.originalUrl,
+          method: req.method,
+          statusCode: 500,
+          err,
+        });
+        res.status(500).json({ error: 'Impossible d’enregistrer le fichier logo sur le serveur.' });
+        return;
+      }
+      nextLogoUrl = `/api/site/logo?v=${Date.now()}`;
+    } else if (typeof req.body?.logoUrl === 'string') {
+      const rawLogoUrl = req.body.logoUrl.trim();
+      if (!rawLogoUrl) {
+        nextLogoUrl = '';
+      } else if (/^(\/[^\s"'<>]+|https?:\/\/[^\s"'<>]+)$/i.test(rawLogoUrl)) {
+        nextLogoUrl = rawLogoUrl;
+      } else {
+        res.status(400).json({
+          error: 'URL de logo invalide (ex. /api/site/logo ou https://exemple.com/logo.png).',
+        });
+        return;
+      }
+    }
+
+    const nextLogoMode: 'text' | 'image' =
+      req.body?.logoMode === 'image' && nextLogoUrl
+        ? 'image'
+        : req.body?.logoMode === 'text'
+          ? 'text'
+          : logoUploadDataUrl && nextLogoUrl
+            ? 'image'
+            : current.logoMode === 'image' && nextLogoUrl
+              ? 'image'
+              : 'text';
+
+    if (req.body?.logoMode === 'image' && !nextLogoUrl) {
+      res.status(400).json({
+        error: 'Importez un fichier logo ou indiquez une URL d’image avant d’activer le mode logo image.',
+      });
+      return;
+    }
+
+    const nextLogoText =
+      typeof req.body?.logoText === 'string'
+        ? stripDangerousText(req.body.logoText, 60) || rawName
+        : (current.logoText || rawName).trim() || rawName;
+    const nextLogoHeight = normalizeLogoHeight(req.body?.logoHeight ?? current.logoHeight);
+
     db.settings.site_name = rawName;
     db.settings.favicon_url = nextFaviconUrl;
+    db.settings.logo_mode = nextLogoMode;
+    db.settings.logo_text = nextLogoText;
+    db.settings.logo_url = nextLogoUrl;
+    db.settings.logo_height = nextLogoHeight;
     if (typeof req.body?.showTopWeekPlays === 'boolean') {
       db.settings.show_top_week_plays = req.body.showTopWeekPlays;
     }
@@ -8158,6 +8362,10 @@ export async function createApiApp(): Promise<express.Express> {
     scheduleSupabaseSettingSync({
       site_name: rawName,
       favicon_url: nextFaviconUrl,
+      logo_mode: nextLogoMode,
+      logo_text: nextLogoText,
+      logo_url: nextLogoUrl,
+      logo_height: String(nextLogoHeight),
       show_top_week_plays: String(db.settings.show_top_week_plays !== false),
     });
     bumpClientCacheVersion('Mise à jour identité du site');

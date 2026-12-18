@@ -392,6 +392,16 @@ test('Security protections enforce CAPTCHA, 3-attempt login lockout, anti-bot, a
     assert.equal(botRes.status, 403, `Expected 403 for ${botUa}`);
   }
 
+  // HeadlessChrome preview/browser User-Agent is allowed across bootstrap & app APIs
+  const headlessUa =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/132.0.0.0 Safari/537.36';
+  for (const route of ['/api/site/config', '/api/auth/me', '/api/billing/plans', '/api/ads/config']) {
+    const okRes = await fetch(`${baseUrl}${route}`, {
+      headers: { 'User-Agent': headlessUa },
+    });
+    assert.equal(okRes.status, 200, `Expected 200 for HeadlessChrome on ${route}`);
+  }
+
   // SQLi and XSS probes in query string are blocked with 403
   const sqliRes = await fetch(`${baseUrl}/api/catalogue?q=${encodeURIComponent("' UNION SELECT 1,2,3--")}`);
   assert.equal(sqliRes.status, 403);
@@ -5674,6 +5684,104 @@ test('Download analytics tracks providers and Link Protect unlock without admin 
     assert.equal(item.uniqueDownloaders, 2);
     assert.equal(item.providersBreakdown.uqload, 1);
     assert.equal(item.providersBreakdown.playmogo, 1);
+  } finally {
+    restoreSeededDbForTest();
+  }
+});
+
+test('Admin can edit site text logo, upload a sized PNG logo file, and unsafe SVG is rejected', async () => {
+  const { resetRateLimitsForTest } = await import('../src/server/security.ts');
+  resetRateLimitsForTest();
+
+  try {
+    const adminLogin = await fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminAuth = (await adminLogin.json()) as { token: string };
+
+    // 1. Update editable text logo
+    const textSaveRes = await fetch(`${baseUrl}/api/admin/settings/site`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        siteName: 'MonCineHD',
+        logoMode: 'text',
+        logoText: 'MonCiné HD',
+        logoHeight: 36,
+      }),
+    });
+    assert.equal(textSaveRes.status, 200);
+    const textSaveJson = (await textSaveRes.json()) as {
+      site: { siteName: string; logoMode: string; logoText: string; logoHeight: number };
+    };
+    assert.equal(textSaveJson.site.siteName, 'MonCineHD');
+    assert.equal(textSaveJson.site.logoMode, 'text');
+    assert.equal(textSaveJson.site.logoText, 'MonCiné HD');
+    assert.equal(textSaveJson.site.logoHeight, 36);
+
+    // 2. Reject unsafe SVG containing <script>
+    const badSvgDataUrl = `data:image/svg+xml;base64,${Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    ).toString('base64')}`;
+    const badSvgRes = await fetch(`${baseUrl}/api/admin/settings/site`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        siteName: 'MonCineHD',
+        logoMode: 'image',
+        logoUploadDataUrl: badSvgDataUrl,
+        logoHeight: 40,
+      }),
+    });
+    assert.equal(badSvgRes.status, 400);
+
+    // 3. Upload valid 1x1 PNG logo & serve at /api/site/logo
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const imgSaveRes = await fetch(`${baseUrl}/api/admin/settings/site`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({
+        siteName: 'MonCineHD',
+        logoMode: 'image',
+        logoUploadDataUrl: `data:image/png;base64,${pngBase64}`,
+        logoHeight: 40,
+      }),
+    });
+    assert.equal(imgSaveRes.status, 200);
+    const imgSaveJson = (await imgSaveRes.json()) as {
+      site: { logoMode: string; logoUrl: string; logoHeight: number };
+    };
+    assert.equal(imgSaveJson.site.logoMode, 'image');
+    assert.equal(imgSaveJson.site.logoHeight, 40);
+    assert.ok(imgSaveJson.site.logoUrl.startsWith('/api/site/logo?v='));
+
+    const publicSiteRes = await fetch(`${baseUrl}/api/site/config`);
+    assert.equal(publicSiteRes.status, 200);
+    const publicSite = (await publicSiteRes.json()) as {
+      logoMode: string;
+      logoUrl: string;
+      logoHeight: number;
+    };
+    assert.equal(publicSite.logoMode, 'image');
+    assert.equal(publicSite.logoHeight, 40);
+
+    const logoFileRes = await fetch(`${baseUrl}${imgSaveJson.site.logoUrl}`);
+    assert.equal(logoFileRes.status, 200);
+    assert.equal(logoFileRes.headers.get('content-type'), 'image/png');
+    assert.equal(logoFileRes.headers.get('x-content-type-options'), 'nosniff');
   } finally {
     restoreSeededDbForTest();
   }

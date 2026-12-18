@@ -56,6 +56,7 @@ import type {
 } from '../shared/types';
 import { api, useAuth } from '../lib/client';
 import { useDocumentTitle, useSiteConfig } from '../lib/siteConfig';
+import { ALLOWED_LOGO_HEIGHT_OPTIONS, BrandLogo } from '../components/BrandLogo';
 import { ProCrownBadge } from '../components/UserAvatar';
 
 const AdminAnalyticsTab = lazy(() =>
@@ -266,6 +267,7 @@ export function AdminPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const faviconFileInputRef = useRef<HTMLInputElement>(null);
+  const logoFileInputRef = useRef<HTMLInputElement>(null);
 
   const rawTab = searchParams.get('tab') as AdminTab | null;
   const tab: AdminTab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : 'users';
@@ -327,6 +329,16 @@ export function AdminPage() {
   const [siteNameInput, setSiteNameInput] = useState('');
   const [faviconUrlInput, setFaviconUrlInput] = useState('');
   const [faviconUploadDataUrl, setFaviconUploadDataUrl] = useState<string | null>(null);
+  const [logoModeInput, setLogoModeInput] = useState<'text' | 'image'>('text');
+  const [logoTextInput, setLogoTextInput] = useState('StreamWall');
+  const [logoUrlInput, setLogoUrlInput] = useState('');
+  const [logoUploadDataUrl, setLogoUploadDataUrl] = useState<string | null>(null);
+  const [logoUploadDimensions, setLogoUploadDimensions] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
+  const [logoHeightInput, setLogoHeightInput] = useState<number>(32);
+  const siteIdentityInitRef = useRef(false);
   const [showTopWeekPlaysInput, setShowTopWeekPlaysInput] = useState(true);
 
   const [originInput, setOriginInput] = useState('');
@@ -365,11 +377,17 @@ export function AdminPage() {
   const [checklistExpanded, setChecklistExpanded] = useState(true);
 
   useEffect(() => {
-    if (settingsQuery.data?.site) {
-      if (!siteNameInput) setSiteNameInput(settingsQuery.data.site.siteName);
-      if (!faviconUrlInput) setFaviconUrlInput(settingsQuery.data.site.faviconUrl);
+    if (settingsQuery.data?.site && !siteIdentityInitRef.current) {
+      siteIdentityInitRef.current = true;
+      const s = settingsQuery.data.site;
+      setSiteNameInput(s.siteName);
+      setFaviconUrlInput(s.faviconUrl);
+      setLogoModeInput(s.logoMode === 'image' ? 'image' : 'text');
+      setLogoTextInput(s.logoText || s.siteName);
+      setLogoUrlInput(s.logoUrl || '');
+      setLogoHeightInput(s.logoHeight ?? 32);
     }
-  }, [settingsQuery.data?.site, siteNameInput, faviconUrlInput]);
+  }, [settingsQuery.data?.site]);
 
   useEffect(() => {
     if (typeof settingsQuery.data?.site?.showTopWeekPlays === 'boolean') {
@@ -436,14 +454,26 @@ export function AdminPage() {
       siteName?: string;
       faviconUrl?: string;
       faviconUploadDataUrl?: string | null;
+      logoMode?: 'text' | 'image';
+      logoText?: string;
+      logoUrl?: string;
+      logoUploadDataUrl?: string | null;
+      logoHeight?: number;
       showTopWeekPlays?: boolean;
     }) => api.adminSaveSiteConfig(payload),
     onSuccess: (res) => {
       setSiteNameInput(res.site.siteName);
       setFaviconUrlInput(res.site.faviconUrl);
+      setLogoModeInput(res.site.logoMode === 'image' ? 'image' : 'text');
+      setLogoTextInput(res.site.logoText || res.site.siteName);
+      setLogoUrlInput(res.site.logoUrl || '');
+      setLogoHeightInput(res.site.logoHeight ?? 32);
       setShowTopWeekPlaysInput(res.site.showTopWeekPlays !== false);
       setFaviconUploadDataUrl(null);
+      setLogoUploadDataUrl(null);
+      setLogoUploadDimensions(null);
       if (faviconFileInputRef.current) faviconFileInputRef.current.value = '';
+      if (logoFileInputRef.current) logoFileInputRef.current.value = '';
       void queryClient.invalidateQueries({ queryKey: ['site-config'] });
       void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
       toast.success('Configuration du site enregistrée');
@@ -654,6 +684,35 @@ export function AdminPage() {
     reader.readAsDataURL(file);
   }
 
+  function handleLogoFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1_500_000) {
+      toast.error('Le fichier logo doit faire moins de 1,5 Mo.');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        const dataUrl = reader.result;
+        setLogoUploadDataUrl(dataUrl);
+        setLogoModeInput('image');
+        const img = new Image();
+        img.onload = () => {
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            setLogoUploadDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+          } else {
+            setLogoUploadDimensions(null);
+          }
+        };
+        img.onerror = () => setLogoUploadDimensions(null);
+        img.src = dataUrl;
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
   function scrollToSectionWhenReady(sectionId: string, attempts = 0) {
     const el = document.getElementById(sectionId);
     if (el) {
@@ -698,6 +757,7 @@ export function AdminPage() {
     'https://streamwall.behoririka.mg'
   ).replace(/\/+$/, '');
   const previewFaviconSrc = faviconUploadDataUrl || faviconUrlInput || '/favicon.ico';
+  const previewLogoSrc = logoUploadDataUrl || logoUrlInput || '';
   const checklist = settingsQuery.data?.checklist;
   const missingFields = checklist?.missingFields ?? {};
   const activeRuntimeMode = settingsQuery.data?.runtimeMode ?? 'debug';
@@ -1709,7 +1769,7 @@ export function AdminPage() {
             </form>
           </section>
 
-          {/* Site Name & Favicon Configuration */}
+          {/* Site Name, Logo & Favicon Configuration */}
           <section className="rounded-xl border border-border bg-card p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
               <div className="flex items-center gap-3">
@@ -1722,24 +1782,39 @@ export function AdminPage() {
                 </div>
                 <div>
                   <h2 className="font-display text-xl font-semibold text-foreground">
-                    Configuration du site (Nom & Favicon)
+                    Identité du site (Nom, Logo & Favicon)
                   </h2>
                   <p className="text-xs text-muted-foreground">
-                    Personnalisez le nom affiché dans l’en-tête, les titres d’onglets navigateur et l’icône (favicon).
+                    Personnalisez le logo de l’en-tête (fichier image dimensionné ou texte éditable), le nom du site et le favicon.
                   </p>
                 </div>
               </div>
 
-              {/* Live Browser Tab Preview */}
-              <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-muted-foreground">
-                <img
-                  src={previewFaviconSrc}
-                  alt=""
-                  className="size-4 shrink-0 object-contain"
-                />
-                <span className="max-w-48 truncate font-medium text-foreground">
-                  Accueil — {siteNameInput.trim() || siteName}
-                </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Live Header Logo Preview */}
+                <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-1.5">
+                  <span className="text-[11px] text-muted-foreground">En-tête :</span>
+                  <div className="inline-flex items-center font-display text-lg font-bold tracking-tight text-foreground">
+                    <BrandLogo
+                      mode={logoModeInput === 'image' && Boolean(previewLogoSrc) ? 'image' : 'text'}
+                      text={logoTextInput.trim() || siteNameInput.trim() || siteName}
+                      imageUrl={previewLogoSrc}
+                      height={logoHeightInput}
+                    />
+                  </div>
+                </div>
+
+                {/* Live Browser Tab Preview */}
+                <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-muted-foreground">
+                  <img
+                    src={previewFaviconSrc}
+                    alt=""
+                    className="size-4 shrink-0 object-contain"
+                  />
+                  <span className="max-w-44 truncate font-medium text-foreground">
+                    Accueil — {siteNameInput.trim() || siteName}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -1750,6 +1825,11 @@ export function AdminPage() {
                   siteName: siteNameInput.trim(),
                   faviconUrl: faviconUrlInput.trim(),
                   faviconUploadDataUrl,
+                  logoMode: logoModeInput,
+                  logoText: logoTextInput.trim() || siteNameInput.trim(),
+                  logoUrl: logoUrlInput.trim(),
+                  logoUploadDataUrl,
+                  logoHeight: logoHeightInput,
                   showTopWeekPlays: showTopWeekPlaysInput,
                 });
               }}
@@ -1757,7 +1837,9 @@ export function AdminPage() {
             >
               <div className="grid gap-4 md:grid-cols-2">
                 <label className="block text-xs">
-                  <span className="mb-1.5 block font-medium text-foreground">Nom du site</span>
+                  <span className="mb-1.5 block font-medium text-foreground">
+                    Nom du site (titre onglet & mentions)
+                  </span>
                   <input
                     required
                     maxLength={60}
@@ -1790,13 +1872,158 @@ export function AdminPage() {
                         setFaviconUploadDataUrl(null);
                         if (faviconFileInputRef.current) faviconFileInputRef.current.value = '';
                       }}
-                      className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-border bg-background px-3 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                      className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-border bg-background px-3 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
                     >
                       <RotateCcw className="size-3.5" />
                       <span>Défaut</span>
                     </button>
                   </div>
                 </label>
+              </div>
+
+              {/* Editable Header Logo Card (Text vs Sized Image File) */}
+              <div className="rounded-lg border border-border bg-background/60 p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-foreground">
+                      Logo principal (Barre de navigation & Connexion)
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Choisissez d’afficher un texte personnalisé ou d’importer votre fichier logo à taille précise.
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-border bg-card p-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setLogoModeInput('text')}
+                      className={`rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer ${
+                        logoModeInput === 'text'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Logo texte
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLogoModeInput('image')}
+                      className={`rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer ${
+                        logoModeInput === 'image'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Fichier / Image logo
+                    </button>
+                  </div>
+                </div>
+
+                {logoModeInput === 'text' ? (
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <label className="block text-xs">
+                      <span className="mb-1.5 block font-medium text-foreground">
+                        Texte du logo affiché
+                      </span>
+                      <input
+                        maxLength={60}
+                        value={logoTextInput}
+                        onChange={(e) => setLogoTextInput(e.target.value)}
+                        placeholder="StreamWall"
+                        className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 text-sm font-semibold text-foreground focus:border-primary focus:outline-none"
+                      />
+                    </label>
+                    <div className="flex items-end">
+                      <p className="text-xs text-muted-foreground">
+                        Laissez <span className="font-semibold text-foreground">StreamWall</span> pour conserver l’accent bicolore, ou saisissez le nom de votre choix (ex. <span className="font-semibold text-foreground">MonCiné</span>).
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="grid gap-3 md:grid-cols-3">
+                      <label className="block text-xs md:col-span-2">
+                        <span className="mb-1.5 block font-medium text-foreground">
+                          URL du logo (ou importez un fichier ci-dessous)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            value={logoUrlInput}
+                            onChange={(e) => {
+                              setLogoUrlInput(e.target.value);
+                              setLogoUploadDataUrl(null);
+                              setLogoUploadDimensions(null);
+                            }}
+                            placeholder="/api/site/logo ou https://..."
+                            className="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 font-mono text-sm text-foreground focus:border-primary focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            title="Retirer l’image et revenir au mode texte"
+                            onClick={() => {
+                              setLogoUrlInput('');
+                              setLogoUploadDataUrl(null);
+                              setLogoUploadDimensions(null);
+                              setLogoModeInput('text');
+                              if (logoFileInputRef.current) logoFileInputRef.current.value = '';
+                            }}
+                            className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-border bg-background px-3 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                          >
+                            <RotateCcw className="size-3.5" />
+                            <span>Effacer</span>
+                          </button>
+                        </div>
+                      </label>
+
+                      <label className="block text-xs">
+                        <span className="mb-1.5 block font-medium text-foreground">
+                          Hauteur d’affichage exacte
+                        </span>
+                        <select
+                          value={logoHeightInput}
+                          onChange={(e) => setLogoHeightInput(Number(e.target.value))}
+                          className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm font-medium text-foreground focus:border-primary focus:outline-none"
+                        >
+                          {ALLOWED_LOGO_HEIGHT_OPTIONS.map((h) => (
+                            <option key={h} value={h}>
+                              {h} px{h === 32 ? ' (Standard)' : h === 40 ? ' (Grand)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-card/60 px-3.5 py-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <input
+                          ref={logoFileInputRef}
+                          type="file"
+                          accept=".png,.svg,.jpg,.jpeg,.webp,image/png,image/svg+xml,image/jpeg,image/webp"
+                          onChange={handleLogoFileChange}
+                          className="hidden"
+                          id="admin-logo-upload"
+                        />
+                        <label
+                          htmlFor="admin-logo-upload"
+                          className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-background px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-accent"
+                        >
+                          <Upload className="size-3.5 text-primary" />
+                          <span>Importer un fichier logo (.png, .webp, .svg)</span>
+                        </label>
+                        {logoUploadDataUrl && (
+                          <span className="text-xs font-medium text-emerald-400">
+                            Logo prêt
+                            {logoUploadDimensions
+                              ? ` (${logoUploadDimensions.width} × ${logoUploadDimensions.height} px)`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-muted-foreground">
+                        Taille conseillée : format horizontal transparent (ex. 160 × 40 px à 320 × 80 px, max 1,5 Mo).
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-border bg-background/60 px-4 py-3 text-xs">
@@ -1842,10 +2069,16 @@ export function AdminPage() {
 
                 <button
                   type="submit"
-                  disabled={saveSiteConfigMutation.isPending || !siteNameInput.trim()}
-                  className="rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  disabled={
+                    saveSiteConfigMutation.isPending ||
+                    !siteNameInput.trim() ||
+                    (logoModeInput === 'image' && !logoUploadDataUrl && !logoUrlInput.trim())
+                  }
+                  className="rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {saveSiteConfigMutation.isPending ? 'Enregistrement…' : 'Enregistrer la configuration du site'}
+                  {saveSiteConfigMutation.isPending
+                    ? 'Enregistrement…'
+                    : 'Enregistrer la configuration du site'}
                 </button>
               </div>
             </form>

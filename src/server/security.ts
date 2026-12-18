@@ -198,7 +198,7 @@ export function hasPathTraversalProbe(value: string): boolean {
 // ANTI-BOT & ANTI-SCRAPE USER-AGENT + HONEYPOT CHECKS
 // ─────────────────────────────────────────────────────────────────────────────
 const KNOWN_SCRAPER_UA_REGEX =
-  /\b(sqlmap|nikto|nmap|masscan|zgrab|gobuster|dirbuster|wpscan|nuclei|nessus|openvas|acunetix|netsparker|scrapy|python-requests|python-urllib|aiohttp|httpx|go-http-client|curl\/|wget\/|libwww-perl|httrack|webcopier|phantomjs|headlesschrome|puppeteer|playwright|selenium|bytespider|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|ccbot|gptbot|claudebot|anthropic-ai|ia_archiver)\b/i;
+  /\b(sqlmap|nikto|nmap|masscan|zgrab|gobuster|dirbuster|wpscan|nuclei|nessus|openvas|acunetix|netsparker|scrapy|python-requests|python-urllib|aiohttp|httpx|go-http-client|curl\/|wget\/|libwww-perl|httrack|webcopier|phantomjs|puppeteer|playwright|selenium|bytespider|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|ccbot|gptbot|claudebot|anthropic-ai|ia_archiver)\b/i;
 
 export function isSuspiciousBotUserAgent(ua: string): boolean {
   if (!ua) return false;

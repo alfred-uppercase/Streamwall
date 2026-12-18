@@ -287,9 +287,9 @@ function AppShell() {
           </div>
 
           <p className="border-t border-border/60 pt-4 text-[11px] leading-relaxed text-muted-foreground/85">
-            Streamwall n&apos;héberge aucun fichier, mais propose des liens vers des services tiers.
-            Les questions juridiques doivent être traités avec les hébergeurs et les fournisseurs de
-            fichiers. Streamwall  n&apos;est pas responsable des fichiers multimédias diffusés par
+            {siteName} n&apos;héberge aucun fichier, mais propose des liens vers des services tiers.
+            Les questions juridiques doivent être traitées avec les hébergeurs et les fournisseurs de
+            fichiers. {siteName} n&apos;est pas responsable des fichiers multimédias diffusés par
             les fournisseurs de vidéos.
           </p>
         </div>

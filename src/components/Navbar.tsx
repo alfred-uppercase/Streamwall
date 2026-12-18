@@ -22,6 +22,7 @@ import type { MenuLinkConfig, NotificationRecord } from '../shared/types';
 import { api, useAuth } from '../lib/client';
 import { getMenuIcon, isMenuLinkVisibleForUser } from '../lib/menuIcons';
 import { useSiteConfig } from '../lib/siteConfig';
+import { BrandLogo } from './BrandLogo';
 import { useWebPush } from '../hooks/useWebPush';
 import { UserAvatar } from './UserAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -286,20 +287,14 @@ export function Navbar() {
     <>
       <header className={headerClassName}>
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-4 py-3 sm:px-6">
-          {/* Zone 1: Brand wordmark (links to Accueil "/") */}
+          {/* Zone 1: Brand wordmark / logo (links to Accueil "/") */}
           <Link
             to="/"
-            className={`font-display text-xl font-bold tracking-tight whitespace-nowrap shrink-0 sm:text-2xl ${
+            className={`inline-flex items-center font-display text-xl font-bold tracking-tight whitespace-nowrap shrink-0 sm:text-2xl ${
               isTransparent ? 'text-white drop-shadow-xs' : 'text-foreground'
             }`}
           >
-            {siteName === 'StreamWall' ? (
-              <>
-                Stream<span className="text-primary">Wall</span>
-              </>
-            ) : (
-              siteName
-            )}
+            <BrandLogo />
           </Link>
 
           {/* Zone 2: Desktop Navigation Links */}

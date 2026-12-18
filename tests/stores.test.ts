@@ -471,6 +471,12 @@ test('Security module enforces single-use SVG CAPTCHA, 3-attempt login lockout, 
     isSuspiciousBotUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36'),
     false
   );
+  assert.equal(
+    isSuspiciousBotUserAgent(
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/132.0.0.0 Safari/537.36'
+    ),
+    false
+  );
   assert.equal(isHoneypotTriggered({ website: 'https://spam.example' }), true);
   assert.equal(isHoneypotTriggered({ website: '' }), false);
 

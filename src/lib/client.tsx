@@ -677,6 +677,11 @@ export const api = {
     siteName?: string;
     faviconUrl?: string;
     faviconUploadDataUrl?: string | null;
+    logoMode?: 'text' | 'image';
+    logoText?: string;
+    logoUrl?: string;
+    logoUploadDataUrl?: string | null;
+    logoHeight?: number;
     showTopWeekPlays?: boolean;
   }) =>
     apiRequest<{ site: SiteConfig }>('/api/admin/settings/site', {

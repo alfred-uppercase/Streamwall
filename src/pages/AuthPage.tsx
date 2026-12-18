@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import { api, useAuth } from '../lib/client';
 import { useDocumentTitle, useSiteConfig } from '../lib/siteConfig';
 import { CaptchaChallenge } from '../components/CaptchaChallenge';
+import { BrandLogo } from '../components/BrandLogo';
 import { OtpCodeInput } from '../components/OtpCodeInput';
 
 export function AuthPage() {
@@ -452,14 +453,11 @@ export function AuthPage() {
     <main className="mx-auto flex min-h-[calc(100vh-5rem)] max-w-md flex-col justify-center px-4 py-12 sm:px-6">
       <div className="rounded-xl border border-border bg-card p-6 sm:p-8">
         <div className="mb-6 text-center">
-          <Link to="/" className="font-display text-3xl font-bold text-foreground">
-            {siteName === 'StreamWall' ? (
-              <>
-                Stream<span className="text-primary">Wall</span>
-              </>
-            ) : (
-              siteName
-            )}
+          <Link
+            to="/"
+            className="inline-flex items-center justify-center font-display text-3xl font-bold text-foreground"
+          >
+            <BrandLogo />
           </Link>
           <h1 className="mt-3 font-display text-xl font-semibold text-foreground">
             {pendingCodeEmail

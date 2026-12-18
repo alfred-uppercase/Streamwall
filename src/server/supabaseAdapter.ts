@@ -941,7 +941,7 @@ export async function sbGetSiteConfig(fallback: SiteConfig): Promise<SiteConfig>
       const { data } = await sb
         .from('app_settings')
         .select('key,value')
-        .in('key', ['site_name', 'favicon_url']);
+        .in('key', ['site_name', 'favicon_url', 'logo_mode', 'logo_text', 'logo_url', 'logo_height']);
       const out: SiteConfig = { ...fallback };
       for (const row of (data ?? []) as { key: string; value: string }[]) {
         if (row.key === 'site_name' && typeof row.value === 'string' && row.value.trim()) {
@@ -949,6 +949,21 @@ export async function sbGetSiteConfig(fallback: SiteConfig): Promise<SiteConfig>
         }
         if (row.key === 'favicon_url' && typeof row.value === 'string' && row.value.trim()) {
           out.faviconUrl = row.value.trim();
+        }
+        if (row.key === 'logo_mode' && (row.value === 'image' || row.value === 'text')) {
+          out.logoMode = row.value;
+        }
+        if (row.key === 'logo_text' && typeof row.value === 'string' && row.value.trim()) {
+          out.logoText = row.value.trim();
+        }
+        if (row.key === 'logo_url' && typeof row.value === 'string') {
+          out.logoUrl = row.value.trim();
+        }
+        if (row.key === 'logo_height') {
+          const parsedHeight = Number(row.value);
+          if (Number.isFinite(parsedHeight) && parsedHeight >= 20 && parsedHeight <= 72) {
+            out.logoHeight = Math.round(parsedHeight);
+          }
         }
       }
       return setSbCached('site_config', out);

@@ -6,6 +6,10 @@ import { api } from './client';
 const DEFAULT_SITE_CONFIG: SiteConfig = {
   siteName: 'StreamWall',
   faviconUrl: '/favicon.ico',
+  logoMode: 'text',
+  logoText: 'StreamWall',
+  logoUrl: '',
+  logoHeight: 32,
   showTopWeekPlays: true,
 };
 

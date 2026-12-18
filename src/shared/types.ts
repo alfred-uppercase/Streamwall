@@ -461,10 +461,15 @@ export interface GuestPlayerNoticeConfig {
 }
 
 export type RuntimeMode = 'debug' | 'production';
+export type SiteLogoMode = 'text' | 'image';
 
 export interface SiteConfig {
   siteName: string;
   faviconUrl: string;
+  logoMode?: SiteLogoMode;
+  logoText?: string;
+  logoUrl?: string;
+  logoHeight?: number;
   showTopWeekPlays?: boolean;
   guestPlayerNotice?: GuestPlayerNoticeConfig;
   setupRequired?: boolean;
