@@ -145,41 +145,200 @@ function EpisodeStill({
   );
 }
 
+function safeProviderDownloadUrl(raw: string): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function ProviderDownloadPopupModal({
+  dl,
+  linkKey,
+  onClose,
+  onTrackDownload,
+}: {
+  dl: ProviderDownloadLink;
+  linkKey: string;
+  onClose: () => void;
+  onTrackDownload?: (provider: string) => void;
+}) {
+  const gate = useDownloadSmartlinkGate(linkKey);
+  const [armedInPopup, setArmedInPopup] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const safeHref = safeProviderDownloadUrl(dl.link);
+  const isReady = armedInPopup || gate.step !== '1/2';
+  const title = gate.smartlink?.noticeTitle || 'Téléchargement direct gratuit';
+  const message =
+    gate.smartlink?.noticeMessage ||
+    'Le 1er clic ouvre un onglet publicitaire pour soutenir le site. Cliquez une deuxième fois pour ouvrir le lien Providers Download.';
+  const firstLabel = gate.smartlink?.firstClickLabel || 'Continuer vers le lien';
+  const secondLabel = gate.smartlink?.secondClickLabel || 'Télécharger maintenant';
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="provider-dl-popup-title"
+      aria-describedby="provider-dl-popup-desc"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-500 dark:text-amber-400">
+              <Download className="size-5" />
+            </div>
+            <div className="space-y-1">
+              <h3
+                id="provider-dl-popup-title"
+                className="font-display text-base font-bold text-foreground"
+              >
+                {title}
+              </h3>
+              <p className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-primary">
+                <span className="capitalize">{dl.provider}</span>
+                {dl.lang && (
+                  <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
+                    {dl.lang}
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Fermer"
+            onClick={onClose}
+            className="cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        <p
+          id="provider-dl-popup-desc"
+          className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground"
+        >
+          {message}
+        </p>
+
+        {isReady && (
+          <p className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 className="size-3.5 shrink-0" />
+            <span>
+              Onglet ouvert — cliquez une deuxième fois sur <strong>2/2</strong> pour télécharger.
+            </span>
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer rounded-lg border border-border px-4 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            Annuler
+          </button>
+
+          {!isReady ? (
+            <button
+              type="button"
+              onClick={() => {
+                gate.handleWatchAttempt(() => {});
+                setArmedInPopup(true);
+              }}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+            >
+              <ExternalLink className="size-3.5 shrink-0" />
+              <span>{firstLabel}</span>
+              <span className="rounded bg-black/20 px-1.5 py-0.5 text-[11px] font-bold tabular-nums">
+                1/2
+              </span>
+            </button>
+          ) : safeHref ? (
+            <a
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                onTrackDownload?.(dl.provider);
+                onClose();
+              }}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+            >
+              <Download className="size-3.5 shrink-0" />
+              <span>{secondLabel}</span>
+              <span className="rounded bg-black/20 px-1.5 py-0.5 text-[11px] font-bold tabular-nums">
+                2/2
+              </span>
+            </a>
+          ) : (
+            <span className="text-xs font-medium text-destructive">
+              Lien de téléchargement invalide.
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProviderDownloadLinkItem({
   dl,
   linkKey,
   variant,
-  onArmed,
-  onCleared,
+  onOpenPopup,
   onTrackDownload,
 }: {
   dl: ProviderDownloadLink;
   linkKey: string;
   variant: 'wrap' | 'stack';
-  onArmed: (key: string, label: string) => void;
-  onCleared: (key: string) => void;
+  onOpenPopup: (dl: ProviderDownloadLink, key: string) => void;
   onTrackDownload?: (provider: string) => void;
 }) {
   const gate = useDownloadSmartlinkGate(linkKey);
+  const safeHref = safeProviderDownloadUrl(dl.link);
 
   const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (gate.step === '1/2') {
+    if (!safeHref) {
       e.preventDefault();
-      gate.handleWatchAttempt(() => {});
-      onArmed(linkKey, dl.provider);
+      toast.error('Lien de téléchargement invalide.');
       return;
     }
-    gate.handleWatchAttempt(() => {});
-    onCleared(linkKey);
+    if (gate.smartlinkActive && gate.step === '1/2') {
+      e.preventDefault();
+      onOpenPopup(dl, linkKey);
+      return;
+    }
     onTrackDownload?.(dl.provider);
   };
 
   if (variant === 'stack') {
     return (
       <a
-        href={dl.link}
-        target="_blank"
-        rel="noopener noreferrer"
+        href={safeHref ?? '#'}
+        target={safeHref ? '_blank' : undefined}
+        rel={safeHref ? 'noopener noreferrer' : undefined}
         onClick={handleClick}
         className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left transition-colors hover:border-primary/70 hover:bg-accent"
       >
@@ -199,7 +358,6 @@ function ProviderDownloadLinkItem({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2 text-xs font-semibold text-foreground">
-          <SmartlinkButtonCounter step={gate.step} />
           <ExternalLink className="size-3.5 text-muted-foreground" />
         </div>
       </a>
@@ -208,9 +366,9 @@ function ProviderDownloadLinkItem({
 
   return (
     <a
-      href={dl.link}
-      target="_blank"
-      rel="noopener noreferrer"
+      href={safeHref ?? '#'}
+      target={safeHref ? '_blank' : undefined}
+      rel={safeHref ? 'noopener noreferrer' : undefined}
       onClick={handleClick}
       className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent"
     >
@@ -221,7 +379,6 @@ function ProviderDownloadLinkItem({
           {dl.lang}
         </span>
       )}
-      <SmartlinkButtonCounter step={gate.step} />
       <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
     </a>
   );
@@ -238,32 +395,17 @@ function ProviderDownloadList({
   variant: 'wrap' | 'stack';
   onTrackDownload?: (provider: string) => void;
 }) {
-  const { smartlinkActive, smartlink } = useDownloadSmartlinkGate(`${keyPrefix}:meta`);
-  const [armedProvider, setArmedProvider] = useState<{ key: string; label: string } | null>(null);
+  const [popupItem, setPopupItem] = useState<{
+    dl: ProviderDownloadLink;
+    linkKey: string;
+  } | null>(null);
 
   useEffect(() => {
-    setArmedProvider(null);
+    setPopupItem(null);
   }, [keyPrefix]);
 
   return (
     <div className="space-y-2.5">
-      {smartlinkActive && smartlink && (
-        armedProvider ? (
-          <p className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">
-            <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
-            <span>
-              Onglet ouvert pour <strong className="capitalize font-semibold text-foreground">{armedProvider.label}</strong> — cliquez une deuxième fois sur{' '}
-              <strong className="font-semibold text-foreground">2/2</strong> pour ouvrir ce lien.
-            </span>
-          </p>
-        ) : (
-          <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Info className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
-            <span>{smartlink.noticeMessage}</span>
-          </p>
-        )
-      )}
-
       <div className={variant === 'wrap' ? 'flex flex-wrap gap-2.5' : 'space-y-2'}>
         {links.map((dl, idx) => {
           const linkKey = `${keyPrefix}:${idx}:${dl.provider}:${dl.link}`;
@@ -273,15 +415,23 @@ function ProviderDownloadList({
               dl={dl}
               linkKey={linkKey}
               variant={variant}
-              onArmed={(key, label) => setArmedProvider({ key, label })}
-              onCleared={(key) =>
-                setArmedProvider((prev) => (prev?.key === key ? null : prev))
+              onOpenPopup={(selectedDl, key) =>
+                setPopupItem({ dl: selectedDl, linkKey: key })
               }
               onTrackDownload={onTrackDownload}
             />
           );
         })}
       </div>
+
+      {popupItem && (
+        <ProviderDownloadPopupModal
+          dl={popupItem.dl}
+          linkKey={popupItem.linkKey}
+          onClose={() => setPopupItem(null)}
+          onTrackDownload={onTrackDownload}
+        />
+      )}
     </div>
   );
 }

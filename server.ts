@@ -216,6 +216,7 @@ import {
   createGuestNotification,
   createNotification,
   deleteGuestNotification,
+  deleteUserNotification,
   getGuestPlayerNotice,
   listAdminBroadcasts,
   listGuestNotifications,
@@ -251,13 +252,16 @@ import {
   writeModuleSnapshot,
 } from './src/server/persistentDb.ts';
 import {
+  addBrokenReportMessage,
   countPendingRequestsAndReports,
   createBrokenReport,
   createOrVoteContentRequest,
   deleteBrokenReport,
   deleteContentRequest,
+  getBrokenReportById,
   listBrokenReports,
   listContentRequests,
+  listUserBrokenReports,
   toggleVoteContentRequest,
   updateBrokenReportStatus,
   updateContentRequestStatus,
@@ -9441,6 +9445,20 @@ export async function createApiApp(): Promise<express.Express> {
     res.json(listUserNotifications(auth.user.id));
   });
 
+  app.delete('/api/notifications/:id', async (req, res) => {
+    const auth = await resolveAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Connexion requise' });
+      return;
+    }
+    const deleted = deleteUserNotification(auth.user.id, req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Notification introuvable.' });
+      return;
+    }
+    res.json(listUserNotifications(auth.user.id));
+  });
+
   app.delete('/api/notifications', async (req, res) => {
     const auth = await resolveAuth(req);
     if (!auth) {
@@ -9961,6 +9979,55 @@ export async function createApiApp(): Promise<express.Express> {
     res.json({ ok: true, report });
   });
 
+  app.get('/api/reports/mine', async (req, res) => {
+    const auth = await resolveAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Connexion requise' });
+      return;
+    }
+    res.json({ reports: listUserBrokenReports(auth.user.id) });
+  });
+
+  app.post('/api/reports/:id/messages', async (req, res) => {
+    const auth = await resolveAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Connexion requise' });
+      return;
+    }
+    if (!checkSubmissionRateLimit(`repmsg:u:${auth.user.id}`, 30, 900_000)) {
+      res.status(429).json({
+        error: 'Trop de messages envoyés récemment. Merci de patienter quelques minutes.',
+      });
+      return;
+    }
+    const report = getBrokenReportById(req.params.id);
+    if (!report) {
+      res.status(404).json({ error: 'Signalement introuvable.' });
+      return;
+    }
+    if (!report.userId || report.userId !== auth.user.id) {
+      res.status(403).json({ error: 'Accès refusé à ce ticket.' });
+      return;
+    }
+    const body = stripDangerousText(req.body?.body ?? '', 1500);
+    if (!body) {
+      res.status(400).json({ error: 'Le message ne peut pas être vide.' });
+      return;
+    }
+    const updated = addBrokenReportMessage({
+      reportId: report.id,
+      authorRole: 'member',
+      authorUserId: auth.user.id,
+      authorName: auth.user.username,
+      body,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Signalement introuvable.' });
+      return;
+    }
+    res.json({ ok: true, report: updated });
+  });
+
   app.get('/api/requests', async (req, res) => {
     const auth = await resolveAuth(req);
     const visitorKeyHeader = String(req.headers['x-visitor-id'] || '').trim();
@@ -10109,7 +10176,7 @@ export async function createApiApp(): Promise<express.Express> {
             updated.status === 'resolved'
               ? `Votre signalement pour « ${updated.itemTitle}${epText} » a été corrigé.${updated.adminNote ? ` Note : ${updated.adminNote}` : ''}`
               : `Votre signalement pour « ${updated.itemTitle}${epText} » a été fermé.${updated.adminNote ? ` Note : ${updated.adminNote}` : ''}`,
-          link: detailPath,
+          link: '/demandes?tab=reports',
         });
       }
 
@@ -10129,6 +10196,46 @@ export async function createApiApp(): Promise<express.Express> {
     }
 
     res.json({ report: updated });
+  });
+
+  app.post('/api/admin/reports/:id/messages', async (req, res) => {
+    const auth = await requireAdmin(req, res);
+    if (!auth) return;
+    const report = getBrokenReportById(req.params.id);
+    if (!report) {
+      res.status(404).json({ error: 'Signalement introuvable.' });
+      return;
+    }
+    const body = stripDangerousText(req.body?.body ?? '', 1500);
+    if (!body) {
+      res.status(400).json({ error: 'Le message ne peut pas être vide.' });
+      return;
+    }
+    const updated = addBrokenReportMessage({
+      reportId: report.id,
+      authorRole: 'admin',
+      authorUserId: auth.user.id,
+      authorName: auth.user.username || 'Équipe',
+      body,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Signalement introuvable.' });
+      return;
+    }
+
+    if (updated.userId) {
+      const epText =
+        updated.season && updated.episode ? ` (S${updated.season}·É${updated.episode})` : '';
+      createNotification({
+        userId: updated.userId,
+        kind: 'admin_announcement',
+        title: 'Réponse à votre signalement',
+        message: `L’équipe a répondu à votre ticket « ${updated.itemTitle}${epText} » : ${body.slice(0, 180)}`,
+        link: '/demandes?tab=reports',
+      });
+    }
+
+    res.json({ ok: true, report: updated });
   });
 
   app.delete('/api/admin/reports/:id', async (req, res) => {

@@ -474,6 +474,11 @@ export const api = {
       '/api/notifications/read-all',
       { method: 'POST' }
     ),
+  deleteNotification: (id: string) =>
+    apiRequest<{ notifications: NotificationRecord[]; unreadCount: number }>(
+      `/api/notifications/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
   clearNotifications: (readOnly = false) =>
     apiRequest<{ notifications: NotificationRecord[]; unreadCount: number }>(
       `/api/notifications${readOnly ? '?readOnly=1' : ''}`,
@@ -1200,6 +1205,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  myReports: () => apiRequest<{ reports: BrokenReportRecord[] }>('/api/reports/mine'),
+  replyReport: (id: string, body: string) =>
+    apiRequest<{ ok: boolean; report: BrokenReportRecord }>(
+      `/api/reports/${encodeURIComponent(id)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ body }),
+      }
+    ),
   contentRequests: () => apiRequest<{ requests: ContentRequestRecord[] }>('/api/requests'),
   submitContentRequest: (payload: {
     mediaType: string;
@@ -1239,6 +1253,14 @@ export const api = {
       {
         method: 'PUT',
         body: JSON.stringify(payload),
+      }
+    ),
+  adminReplyReport: (id: string, body: string) =>
+    apiRequest<{ ok: boolean; report: BrokenReportRecord }>(
+      `/api/admin/reports/${encodeURIComponent(id)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ body }),
       }
     ),
   adminDeleteReport: (id: string) =>

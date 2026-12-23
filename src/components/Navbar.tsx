@@ -169,6 +169,16 @@ export function Navbar() {
     },
   });
 
+  const deleteNotifMutation = useMutation({
+    mutationFn: (id: string) => api.deleteNotification(id),
+    onSuccess: (res) => {
+      queryClient.setQueryData(['notifications', user?.id ?? 'guest'], res);
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Impossible de supprimer la notification.');
+    },
+  });
+
   const clearNotifMutation = useMutation({
     mutationFn: () => api.clearNotifications(false),
     onSuccess: (res) => {
@@ -228,6 +238,15 @@ export function Navbar() {
     setGuestReadIds((prev) => {
       const next = [...new Set([...prev, ...allIds])];
       writeIdList(GUEST_READ_STORAGE_KEY, next);
+      return next;
+    });
+  };
+
+  const deleteGuestNotif = (id: string) => {
+    setGuestClearedIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      writeIdList(GUEST_CLEARED_STORAGE_KEY, next);
       return next;
     });
   };
@@ -477,7 +496,12 @@ export function Navbar() {
                   ) : (
                     <ul className="max-h-[70vh] sm:max-h-[32rem] divide-y divide-border overflow-y-auto">
                       {notifications.map((n) => (
-                        <li key={n.id}>
+                        <li
+                          key={n.id}
+                          className={`group flex items-start transition-colors hover:bg-accent/70 ${
+                            !n.read ? 'bg-primary/5' : ''
+                          }`}
+                        >
                           <button
                             type="button"
                             onClick={() => {
@@ -493,9 +517,7 @@ export function Navbar() {
                                 navigate(targetLink);
                               }
                             }}
-                            className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-accent/70 ${
-                              !n.read ? 'bg-primary/5' : ''
-                            }`}
+                            className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 py-3 pl-4 pr-2 text-left"
                           >
                             <div className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-background">
                               {renderNotificationIcon(n.kind)}
@@ -522,6 +544,20 @@ export function Navbar() {
                                 })}
                               </p>
                             </div>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Supprimer cette notification"
+                            title="Supprimer cette notification"
+                            disabled={isMember && deleteNotifMutation.isPending}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isMember) deleteNotifMutation.mutate(n.id);
+                              else deleteGuestNotif(n.id);
+                            }}
+                            className="mr-2 mt-2.5 grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
+                          >
+                            <Trash2 className="size-3.5" />
                           </button>
                         </li>
                       ))}

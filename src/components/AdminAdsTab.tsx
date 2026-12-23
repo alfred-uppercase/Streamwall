@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Save,
   Shield,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { AdsAudienceRule, AdsConfig, SmartlinkTriggerMode } from '../shared/types';
@@ -138,6 +139,7 @@ export function AdminAdsTab() {
     playmogo: 1,
   });
   const [lastDlArmed, setLastDlArmed] = useState<string | null>(null);
+  const [dlPreviewModalProvider, setDlPreviewModalProvider] = useState<string | null>(null);
   const [adminPreviewGuest, setAdminPreviewGuest] = useState<boolean>(() =>
     isAdminSmartlinkPreviewEnabled()
   );
@@ -861,7 +863,29 @@ export function AdminAdsTab() {
 
           <label className="block text-sm md:col-span-2">
             <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
-              Message affiché au-dessus des liens Providers Download
+              Titre du popup d’alerte (Providers Download)
+            </span>
+            <input
+              type="text"
+              maxLength={120}
+              value={draft.downloadSmartlink.noticeTitle}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  downloadSmartlink: {
+                    ...prev.downloadSmartlink,
+                    noticeTitle: e.target.value,
+                  },
+                }))
+              }
+              placeholder="Téléchargement direct gratuit"
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="block text-sm md:col-span-2">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Instructions affichées dans le popup (Providers Download)
             </span>
             <textarea
               rows={2}
@@ -879,21 +903,66 @@ export function AdminAdsTab() {
               className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
             />
           </label>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Libellé du bouton 1er clic (avec compteur 1/2)
+            </span>
+            <input
+              type="text"
+              maxLength={80}
+              value={draft.downloadSmartlink.firstClickLabel}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  downloadSmartlink: {
+                    ...prev.downloadSmartlink,
+                    firstClickLabel: e.target.value,
+                  },
+                }))
+              }
+              placeholder="Continuer vers le lien"
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              Libellé du bouton 2e clic (avec compteur 2/2)
+            </span>
+            <input
+              type="text"
+              maxLength={80}
+              value={draft.downloadSmartlink.secondClickLabel}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  downloadSmartlink: {
+                    ...prev.downloadSmartlink,
+                    secondClickLabel: e.target.value,
+                  },
+                }))
+              }
+              placeholder="Télécharger maintenant"
+              className="w-full rounded-lg border border-input bg-background px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+          </label>
         </div>
 
-        {/* Live Preview for Providers Download Buttons (independent per-link counters) */}
+        {/* Live Preview for Providers Download Popup (counter inside alert popup) */}
         <div className="rounded-xl border border-border bg-background/70 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-muted-foreground">
-              Aperçu des boutons Providers Download (compteur indépendant par lien)
+              Aperçu du popup Providers Download (compteur 1/2 → 2/2 dans le popup)
             </span>
             <button
               type="button"
               onClick={() => {
                 setDlPreviewSteps({ uqload: 1, playmogo: 1 });
                 setLastDlArmed(null);
+                setDlPreviewModalProvider(null);
               }}
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
             >
               <RotateCcw className="size-3" />
               <span>Réinitialiser le test</span>
@@ -909,20 +978,18 @@ export function AdminAdsTab() {
                   type="button"
                   onClick={() => {
                     if (step === 1) {
-                      setDlPreviewSteps((prev) => ({ ...prev, [provider]: 2 }));
-                      setLastDlArmed(provider);
+                      setDlPreviewModalProvider(provider);
                     } else {
-                      toast.success(`2e clic : le lien ${provider} s’ouvre directement !`);
+                      toast.success(`Lien ${provider} déjà débloqué : ouverture directe !`);
                     }
                   }}
-                  className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent whitespace-nowrap"
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/70 hover:bg-accent whitespace-nowrap"
                 >
                   <Download className="size-3.5 shrink-0 text-primary" />
                   <span>{provider}</span>
                   <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary">
                     VFQ
                   </span>
-                  <span className="tabular-nums">{step === 1 ? '1/2' : '2/2'}</span>
                   <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
                 </button>
               );
@@ -932,30 +999,119 @@ export function AdminAdsTab() {
               <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
                 <ExternalLink className="size-3.5 text-primary" />
                 <span>
-                  Onglet pub ouvert pour {lastDlArmed} : {draft.downloadSmartlink.url.slice(0, 42)}
+                  Dernier onglet pub simulé pour {lastDlArmed} :{' '}
+                  {draft.downloadSmartlink.url.slice(0, 42)}
                 </span>
               </span>
             )}
           </div>
 
           <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            {lastDlArmed ? (
-              <>
-                <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
-                <span>
-                  Seul <strong className="text-foreground">{lastDlArmed}</strong> passe à{' '}
-                  <strong className="text-foreground">2/2</strong> — les autres liens gardent leur
-                  compteur <strong className="text-foreground">1/2</strong>.
-                </span>
-              </>
-            ) : (
-              <>
-                <Info className="size-3.5 shrink-0 text-amber-400" />
-                <span>{draft.downloadSmartlink.noticeMessage}</span>
-              </>
-            )}
+            <Info className="size-3.5 shrink-0 text-amber-400" />
+            <span>
+              Cliquez sur <strong>uqload</strong> ou <strong>playmogo</strong> ci-dessus pour ouvrir le popup d’alerte avec le bouton compteur.
+            </span>
           </p>
         </div>
+
+        {dlPreviewModalProvider && (() => {
+          const modalStep = dlPreviewSteps[dlPreviewModalProvider] ?? 1;
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="dl-smartlink-preview-title"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+              onClick={() => setDlPreviewModalProvider(null)}
+            >
+              <div
+                className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl space-y-4"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
+                      <Download className="size-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3
+                        id="dl-smartlink-preview-title"
+                        className="font-display text-base font-bold text-foreground"
+                      >
+                        {draft.downloadSmartlink.noticeTitle || 'Téléchargement direct gratuit'}
+                      </h3>
+                      <p className="text-xs font-medium capitalize text-primary">
+                        Aperçu · {dlPreviewModalProvider} (VFQ)
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Fermer l’aperçu"
+                    onClick={() => setDlPreviewModalProvider(null)}
+                    className="cursor-pointer rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <X className="size-4" />
+                  </button>
+                </div>
+
+                <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">
+                  {draft.downloadSmartlink.noticeMessage ||
+                    'Le 1er clic ouvre un onglet publicitaire pour soutenir le site. Cliquez une deuxième fois pour ouvrir le lien.'}
+                </p>
+
+                {modalStep === 2 && (
+                  <p className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+                    <CheckCircle2 className="size-3.5 shrink-0" />
+                    <span>Onglet publicitaire ouvert — cliquez sur le bouton 2/2 pour télécharger.</span>
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setDlPreviewModalProvider(null)}
+                    className="cursor-pointer rounded-lg border border-border px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    Fermer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (modalStep === 1) {
+                        setDlPreviewSteps((prev) => ({
+                          ...prev,
+                          [dlPreviewModalProvider]: 2,
+                        }));
+                        setLastDlArmed(dlPreviewModalProvider);
+                      } else {
+                        toast.success(
+                          `2e clic : le lien ${dlPreviewModalProvider} s’ouvre et le téléchargement est comptabilisé 1 seule fois !`
+                        );
+                        setDlPreviewModalProvider(null);
+                      }
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                  >
+                    {modalStep === 1 ? (
+                      <ExternalLink className="size-3.5 shrink-0" />
+                    ) : (
+                      <Download className="size-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {modalStep === 1
+                        ? draft.downloadSmartlink.firstClickLabel || 'Continuer vers le lien'
+                        : draft.downloadSmartlink.secondClickLabel || 'Télécharger maintenant'}
+                    </span>
+                    <span className="rounded bg-black/20 px-1.5 py-0.5 text-[11px] font-bold tabular-nums">
+                      {modalStep === 1 ? '1/2' : '2/2'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
           {hasUnsavedChanges && (

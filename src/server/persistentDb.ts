@@ -46,6 +46,19 @@ sqlite.exec(`
   CREATE INDEX IF NOT EXISTS idx_broken_reports_status_created
     ON broken_reports (status, created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS broken_report_messages (
+    id TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL,
+    author_role TEXT NOT NULL,
+    author_user_id TEXT,
+    author_name TEXT NOT NULL DEFAULT 'Membre',
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_broken_report_messages_report_created
+    ON broken_report_messages (report_id, created_at ASC);
+
   CREATE TABLE IF NOT EXISTS content_requests (
     id TEXT PRIMARY KEY,
     media_type TEXT NOT NULL,

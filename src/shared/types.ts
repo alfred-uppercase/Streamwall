@@ -833,6 +833,16 @@ export const TYPE_LABELS: Record<ItemType, string> = {
 
 export type BrokenReportStatus = 'pending' | 'resolved' | 'rejected';
 
+export interface BrokenReportMessage {
+  id: string;
+  reportId: string;
+  authorRole: 'member' | 'admin';
+  authorUserId: string | null;
+  authorName: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface BrokenReportRecord {
   id: string;
   itemType: ContentItemType;
@@ -848,6 +858,8 @@ export interface BrokenReportRecord {
   adminNote: string;
   createdAt: string;
   updatedAt: string;
+  messages?: BrokenReportMessage[];
+  messageCount?: number;
 }
 
 export type ContentRequestStatus = 'pending' | 'in_progress' | 'added' | 'rejected';

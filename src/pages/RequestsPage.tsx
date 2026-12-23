@@ -3,11 +3,15 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   Film,
+  Flag,
   Loader2,
   Lock,
+  MessageSquare,
   Search,
   Send,
   Sparkles,
@@ -18,7 +22,13 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getContentDetailPath, getContentTypeLabel } from '../shared/types';
-import type { ContentRequestStatus, ItemType, TmdbSearchSuggestion } from '../shared/types';
+import type {
+  BrokenReportRecord,
+  BrokenReportStatus,
+  ContentRequestStatus,
+  ItemType,
+  TmdbSearchSuggestion,
+} from '../shared/types';
 import { api, useAuth } from '../lib/client';
 import { useDocumentTitle } from '../lib/siteConfig';
 
@@ -62,9 +72,168 @@ const REQUEST_STATUS_META: Record<
   },
 };
 
+const REPORT_STATUS_META: Record<
+  BrokenReportStatus,
+  { label: string; badgeClass: string; icon: React.ComponentType<{ className?: string }> }
+> = {
+  pending: {
+    label: 'En attente',
+    badgeClass: 'border-amber-500/30 bg-amber-500/10 text-amber-400',
+    icon: Clock,
+  },
+  resolved: {
+    label: 'Résolu',
+    badgeClass: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400',
+    icon: CheckCircle2,
+  },
+  rejected: {
+    label: 'Fermé',
+    badgeClass: 'border-rose-500/30 bg-rose-500/10 text-rose-400',
+    icon: XCircle,
+  },
+};
+
+function MemberReportTicketCard({
+  report,
+  onReply,
+  replying,
+}: {
+  report: BrokenReportRecord;
+  onReply: (body: string) => Promise<void>;
+  replying: boolean;
+}) {
+  const [open, setOpen] = useState(true);
+  const [replyBody, setReplyBody] = useState('');
+  const meta = REPORT_STATUS_META[report.status];
+  const StatusIcon = meta.icon;
+  const messages = report.messages ?? [];
+  const messageCount = report.messageCount ?? messages.length;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = replyBody.trim();
+    if (!trimmed) return;
+    await onReply(trimmed);
+    setReplyBody('');
+  };
+
+  return (
+    <div className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to={getContentDetailPath(report.itemType, report.itemId)}
+              className="inline-flex items-center gap-1.5 font-display text-base font-semibold text-foreground hover:text-primary"
+            >
+              <span>{report.itemTitle}</span>
+              <ExternalLink className="size-3.5 text-primary" />
+            </Link>
+            <span className="text-xs font-medium text-primary">
+              {getContentTypeLabel(report.itemType)}
+              {report.season && report.episode ? ` · S${report.season}·É${report.episode}` : ''}
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground tabular-nums">
+            Motif : <strong className="text-foreground">{report.reason}</strong> · Ouvert le{' '}
+            {new Date(report.createdAt).toLocaleString('fr-FR', {
+              dateStyle: 'short',
+              timeStyle: 'short',
+            })}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${meta.badgeClass}`}
+          >
+            <StatusIcon className="size-3" />
+            <span>{meta.label}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+          >
+            <MessageSquare className="size-3.5 text-primary" />
+            <span>Messages ({messageCount})</span>
+            {open ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className="space-y-3 rounded-xl border border-border bg-background/60 p-3.5">
+          {messages.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Aucun message dans ce ticket pour l’instant. Vous pouvez ajouter une précision ci-dessous.
+            </p>
+          ) : (
+            <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+              {messages.map((msg) => {
+                const isAdminMsg = msg.authorRole === 'admin';
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${isAdminMsg ? 'items-start' : 'items-end'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] rounded-xl border px-3 py-2 text-xs leading-relaxed ${
+                        isAdminMsg
+                          ? 'border-primary/35 bg-primary/10 text-foreground'
+                          : 'border-border bg-card text-foreground'
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-3 text-[10px]">
+                        <span
+                          className={`font-semibold ${
+                            isAdminMsg ? 'text-primary' : 'text-foreground'
+                          }`}
+                        >
+                          {isAdminMsg ? 'Équipe' : 'Vous'}
+                        </span>
+                        <span className="text-muted-foreground tabular-nums">
+                          {new Date(msg.createdAt).toLocaleString('fr-FR', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </span>
+                      </div>
+                      <p className="whitespace-pre-wrap break-words">{msg.body}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="flex flex-col gap-2 sm:flex-row sm:items-end pt-1">
+            <textarea
+              rows={2}
+              maxLength={1500}
+              value={replyBody}
+              onChange={(e) => setReplyBody(e.target.value)}
+              placeholder="Ajouter un message ou répondre à l’équipe…"
+              className="flex-1 resize-none rounded-lg border border-input bg-card px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={replying || !replyBody.trim()}
+              className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Send className="size-3.5" />
+              <span>{replying ? 'Envoi…' : 'Envoyer'}</span>
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function RequestsPage({ embedded = false }: { embedded?: boolean } = {}) {
   useDocumentTitle(embedded ? 'Communauté' : 'Demander un titre');
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { isMember } = useAuth();
   const queryClient = useQueryClient();
   const visitorKey = getRequestVisitorKey();
@@ -85,6 +254,20 @@ export function RequestsPage({ embedded = false }: { embedded?: boolean } = {}) 
   const [note, setNote] = useState('');
   const [guestAuthAlertOpen, setGuestAuthAlertOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'added'>('all');
+  const activeTabParam = searchParams.get('tab') === 'reports' ? 'reports' : 'requests';
+  const [viewTab, setViewTab] = useState<'requests' | 'reports'>(activeTabParam);
+
+  useEffect(() => {
+    setViewTab(searchParams.get('tab') === 'reports' ? 'reports' : 'requests');
+  }, [searchParams]);
+
+  const switchViewTab = (next: 'requests' | 'reports') => {
+    setViewTab(next);
+    const params = new URLSearchParams(searchParams);
+    if (next === 'reports') params.set('tab', 'reports');
+    else params.delete('tab');
+    setSearchParams(params, { replace: true });
+  };
 
   const promptGuestLogin = () => {
     toast.error('Connecte-toi pour pouvoir demander ou signaler un contenu.');
@@ -126,6 +309,23 @@ export function RequestsPage({ embedded = false }: { embedded?: boolean } = {}) 
     queryKey: ['content-requests'],
     queryFn: () => api.contentRequests(),
     staleTime: 30_000,
+  });
+
+  const myReportsQuery = useQuery({
+    queryKey: ['my-broken-reports'],
+    queryFn: () => api.myReports(),
+    enabled: isMember,
+    staleTime: 20_000,
+  });
+
+  const replyReportMutation = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: string }) => api.replyReport(id, body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['my-broken-reports'] });
+      toast.success('Votre message a été envoyé à l’équipe.');
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : 'Impossible d’envoyer votre message.'),
   });
 
   const submitMutation = useMutation({
@@ -218,6 +418,88 @@ export function RequestsPage({ embedded = false }: { embedded?: boolean } = {}) 
         </Link>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
+        <button
+          type="button"
+          onClick={() => switchViewTab('requests')}
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+            viewTab === 'requests'
+              ? 'bg-primary text-primary-foreground'
+              : 'border border-border bg-card text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <Sparkles className="size-4" />
+          <span>Demandes de titres ({allRequests.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => switchViewTab('reports')}
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+            viewTab === 'reports'
+              ? 'bg-primary text-primary-foreground'
+              : 'border border-border bg-card text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <Flag className="size-4" />
+          <span>
+            Mes signalements ({isMember ? (myReportsQuery.data?.reports ?? []).length : 0})
+          </span>
+        </button>
+      </div>
+
+      {viewTab === 'reports' ? (
+        <section className="space-y-4">
+          {!isMember ? (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-6 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <Lock className="size-5 shrink-0 text-amber-400" />
+                <div>
+                  <p className="text-sm font-semibold text-foreground">
+                    Connecte-toi pour suivre tes tickets de signalement
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Tu pourras consulter le statut de chaque signalement et échanger directement avec l’équipe.
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/auth"
+                className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 whitespace-nowrap shrink-0"
+              >
+                Se connecter
+              </Link>
+            </div>
+          ) : myReportsQuery.isLoading ? (
+            <div className="space-y-3">
+              {Array.from({ length: 2 }).map((_, i) => (
+                <div key={i} className="h-32 animate-pulse rounded-xl border border-border bg-card" />
+              ))}
+            </div>
+          ) : (myReportsQuery.data?.reports ?? []).length === 0 ? (
+            <div className="rounded-xl border border-border bg-card p-10 text-center space-y-2">
+              <Flag className="mx-auto size-7 text-muted-foreground/60" />
+              <p className="text-sm font-medium text-foreground">Aucun signalement ouvert</p>
+              <p className="text-xs text-muted-foreground">
+                Si un lien vidéo est cassé sur une fiche film, série ou anime, utilise le bouton « Signaler » pour ouvrir un ticket avec notre équipe.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {(myReportsQuery.data?.reports ?? []).map((report) => (
+                <MemberReportTicketCard
+                  key={report.id}
+                  report={report}
+                  replying={replyReportMutation.isPending}
+                  onReply={async (body) => {
+                    await replyReportMutation.mutateAsync({ id: report.id, body });
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+      <>
       {/* Request Submission Card (NO file/photo upload) */}
       <section className="rounded-xl border border-border bg-card p-5 sm:p-6">
         {!isMember && (
@@ -683,6 +965,8 @@ export function RequestsPage({ embedded = false }: { embedded?: boolean } = {}) 
           </div>
         )}
       </section>
+      </>
+      )}
 
       {guestAuthAlertOpen && (
         <div

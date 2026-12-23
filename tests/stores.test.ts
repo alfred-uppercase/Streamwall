@@ -2611,5 +2611,88 @@ test('Brand wordmark parser supports pipe and bracket separator tags for dual-co
   assert.equal(stripBrandWordmarkTags('Super[Ciné]HD'), 'SuperCinéHD');
 });
 
+test('notificationsStore deleteUserNotification deletes only owned notification', async () => {
+  const { createNotification, deleteUserNotification, listUserNotifications } = await import(
+    '../src/server/notificationsStore.ts'
+  );
 
+  const n1 = createNotification({
+    userId: 'notif-owner-a',
+    kind: 'admin_announcement',
+    title: 'Alpha',
+    message: 'Message alpha',
+    link: '/',
+  });
+  const n2 = createNotification({
+    userId: 'notif-owner-a',
+    kind: 'admin_announcement',
+    title: 'Beta',
+    message: 'Message beta',
+    link: '/',
+  });
 
+  assert.ok(n1);
+  assert.ok(n2);
+
+  // Non-owner cannot delete Alpha
+  assert.equal(deleteUserNotification('notif-owner-b', n1.id), false);
+  assert.equal(listUserNotifications('notif-owner-a').notifications.length, 2);
+
+  // Owner deletes only Alpha, leaving Beta intact
+  assert.equal(deleteUserNotification('notif-owner-a', n1.id), true);
+  const remaining = listUserNotifications('notif-owner-a').notifications;
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0]?.id, n2.id);
+
+  // Clean up
+  assert.equal(deleteUserNotification('notif-owner-a', n2.id), true);
+});
+
+test('requestsStore manages broken report ticket conversations and cascades deletes', async () => {
+  const {
+    addBrokenReportMessage,
+    deleteBrokenReport,
+    getBrokenReportById,
+    listUserBrokenReports,
+  } = await import('../src/server/requestsStore.ts');
+
+  const ticket = createBrokenReport({
+    itemType: 'film',
+    itemId: '42001',
+    itemTitle: 'Ticket Test Film',
+    reason: 'Lien mort',
+    comment: 'Le lecteur ne démarre pas du tout.',
+    userId: 'ticket-user-1',
+    username: 'Alice',
+  });
+
+  assert.equal(ticket.messages?.length, 1);
+  assert.equal(ticket.messages?.[0]?.authorRole, 'member');
+  assert.equal(ticket.messages?.[0]?.body, 'Le lecteur ne démarre pas du tout.');
+
+  const withAdminReply = addBrokenReportMessage({
+    reportId: ticket.id,
+    authorRole: 'admin',
+    authorUserId: 'admin-1',
+    authorName: 'Admin',
+    body: 'Nous vérifions le lien maintenant.',
+  });
+  assert.equal(withAdminReply?.messages?.length, 2);
+  assert.equal(withAdminReply?.messages?.[1]?.authorRole, 'admin');
+
+  const withMemberReply = addBrokenReportMessage({
+    reportId: ticket.id,
+    authorRole: 'member',
+    authorUserId: 'ticket-user-1',
+    authorName: 'Alice',
+    body: 'Merci beaucoup !',
+  });
+  assert.equal(withMemberReply?.messages?.length, 3);
+  assert.equal(withMemberReply?.messageCount, 3);
+
+  assert.equal(listUserBrokenReports('ticket-user-1').length, 1);
+  assert.equal(listUserBrokenReports('ticket-user-other').length, 0);
+
+  assert.equal(deleteBrokenReport(ticket.id), true);
+  assert.equal(getBrokenReportById(ticket.id), null);
+});

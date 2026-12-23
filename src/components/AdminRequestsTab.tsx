@@ -12,6 +12,8 @@ import {
   Film,
   Flag,
   Mail,
+  MessageSquare,
+  Send,
   Sparkles,
   ThumbsUp,
   Trash2,
@@ -51,16 +53,41 @@ const REPORT_STATUS_OPTIONS: Array<{ value: BrokenReportStatus; label: string }>
 function ReportRow({
   report,
   onSave,
+  onReply,
   onDelete,
   saving,
+  replying,
 }: {
   report: BrokenReportRecord;
   onSave: (status: BrokenReportStatus, adminNote: string) => void;
+  onReply: (body: string) => Promise<void> | void;
   onDelete: () => void;
   saving: boolean;
+  replying: boolean;
 }) {
   const [status, setStatus] = useState<BrokenReportStatus>(report.status);
   const [adminNote, setAdminNote] = useState(report.adminNote);
+  const [threadOpen, setThreadOpen] = useState(false);
+  const [replyText, setReplyText] = useState('');
+
+  useEffect(() => {
+    setStatus(report.status);
+  }, [report.status]);
+
+  useEffect(() => {
+    setAdminNote(report.adminNote);
+  }, [report.adminNote]);
+
+  const messages = report.messages ?? [];
+  const messageCount = report.messageCount ?? messages.length;
+
+  const handleSendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = replyText.trim();
+    if (!trimmed) return;
+    await onReply(trimmed);
+    setReplyText('');
+  };
 
   return (
     <div className="rounded-xl border border-border bg-card p-4 space-y-3">
@@ -89,23 +116,101 @@ function ReportRow({
               timeStyle: 'short',
             })}
           </p>
-          {report.comment && (
-            <p className="rounded-lg border border-border bg-background/60 px-3 py-2 text-xs text-foreground/90">
+          {report.comment && !threadOpen && (
+            <p className="rounded-lg border border-border bg-background/60 px-3 py-2 text-xs text-foreground/90 line-clamp-2">
               {report.comment}
             </p>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onDelete}
-          aria-label="Supprimer ce signalement"
-          className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-destructive"
-        >
-          <Trash2 className="size-3.5" />
-          <span>Supprimer</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setThreadOpen((v) => !v)}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              threadOpen
+                ? 'border-primary/50 bg-primary/10 text-primary'
+                : 'border-border bg-background text-foreground hover:bg-accent'
+            }`}
+          >
+            <MessageSquare className="size-3.5" />
+            <span>Ticket ({messageCount})</span>
+            {threadOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={onDelete}
+            aria-label="Supprimer ce signalement"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-destructive"
+          >
+            <Trash2 className="size-3.5" />
+            <span>Supprimer</span>
+          </button>
+        </div>
       </div>
+
+      {threadOpen && (
+        <div className="space-y-3 rounded-xl border border-border bg-background/60 p-3.5">
+          {messages.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Aucun message dans ce ticket pour le moment. Envoyez un message au membre ci-dessous.
+            </p>
+          ) : (
+            <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+              {messages.map((msg) => {
+                const isAdminMsg = msg.authorRole === 'admin';
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${isAdminMsg ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] rounded-xl border px-3 py-2 text-xs leading-relaxed ${
+                        isAdminMsg
+                          ? 'border-primary/35 bg-primary/10 text-foreground'
+                          : 'border-border bg-card text-foreground'
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-3 text-[10px]">
+                        <span className={`font-semibold ${isAdminMsg ? 'text-primary' : 'text-foreground'}`}>
+                          {isAdminMsg ? `Équipe · ${msg.authorName}` : msg.authorName}
+                        </span>
+                        <span className="text-muted-foreground tabular-nums">
+                          {new Date(msg.createdAt).toLocaleString('fr-FR', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </span>
+                      </div>
+                      <p className="whitespace-pre-wrap break-words">{msg.body}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <form onSubmit={handleSendReply} className="flex flex-col gap-2 sm:flex-row sm:items-end pt-1">
+            <textarea
+              rows={2}
+              maxLength={1500}
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              placeholder="Répondre au membre dans ce ticket…"
+              className="flex-1 resize-none rounded-lg border border-input bg-card px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={replying || !replyText.trim()}
+              className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Send className="size-3.5" />
+              <span>{replying ? 'Envoi…' : 'Répondre'}</span>
+            </button>
+          </form>
+        </div>
+      )}
 
       <div className="grid gap-2.5 sm:grid-cols-[180px_1fr_auto] items-center pt-1">
         <ThemedSelect
@@ -135,7 +240,7 @@ function ReportRow({
           type="button"
           disabled={saving}
           onClick={() => onSave(status, adminNote)}
-          className="h-9 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+          className="h-9 cursor-pointer rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
         >
           Mettre à jour
         </button>
@@ -338,6 +443,16 @@ export function AdminRequestsTab() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['admin-requests'] });
       toast.success('Signalement mis à jour');
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Erreur'),
+  });
+
+  const replyReportMutation = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: string }) =>
+      api.adminReplyReport(id, body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-requests'] });
+      toast.success('Réponse envoyée dans le ticket');
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Erreur'),
   });
@@ -619,9 +734,13 @@ export function AdminRequestsTab() {
                 key={report.id}
                 report={report}
                 saving={updateReportMutation.isPending}
+                replying={replyReportMutation.isPending}
                 onSave={(status, adminNote) =>
                   updateReportMutation.mutate({ id: report.id, status, adminNote })
                 }
+                onReply={async (body) => {
+                  await replyReportMutation.mutateAsync({ id: report.id, body });
+                }}
                 onDelete={() => deleteReportMutation.mutate(report.id)}
               />
             ))}

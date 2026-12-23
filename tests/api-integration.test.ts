@@ -5787,7 +5787,188 @@ test('Admin can edit site text logo, upload a sized PNG logo file, and unsafe SV
   }
 });
 
+test('Broken report tickets, individual notification delete, and editable Providers Download popup config', async () => {
+  const { createNotification } = await import('../src/server/notificationsStore.ts');
+  const { resetRateLimitsForTest } = await import('../src/server/security.ts');
+  resetRateLimitsForTest();
 
+  const [adminLogin, memberLogin] = await Promise.all([
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    }),
+    fetch(`${baseUrl}/api/auth/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    }),
+  ]);
+  const adminAuth = (await adminLogin.json()) as { token: string; user: { id: string } };
+  const memberAuth = (await memberLogin.json()) as { token: string; user: { id: string } };
 
+  // 1. Member submits broken report -> seeded message in ticket
+  const createRepRes = await fetch(`${baseUrl}/api/reports/broken`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${memberAuth.token}`,
+    },
+    body: JSON.stringify({
+      itemType: 'film',
+      itemId: '887766',
+      itemTitle: 'Ticket Integration Film',
+      reason: 'Son coupé',
+      comment: 'Pas de son après 10 minutes.',
+    }),
+  });
+  assert.equal(createRepRes.status, 200);
+  const createdRep = (await createRepRes.json()) as {
+    report: { id: string; messages: Array<{ body: string; authorRole: string }> };
+  };
+  assert.equal(createdRep.report.messages.length, 1);
 
+  // Admin replies in ticket -> member receives in-app notification linking to /demandes?tab=reports
+  const adminReplyRes = await fetch(
+    `${baseUrl}/api/admin/reports/${encodeURIComponent(createdRep.report.id)}/messages`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ body: 'Nous venons de remplacer la piste audio.' }),
+    }
+  );
+  assert.equal(adminReplyRes.status, 200);
 
+  // Non-owner (admin via member endpoint) is rejected with 403
+  const forbiddenReplyRes = await fetch(
+    `${baseUrl}/api/reports/${encodeURIComponent(createdRep.report.id)}/messages`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminAuth.token}`,
+      },
+      body: JSON.stringify({ body: 'Intrusion' }),
+    }
+  );
+  assert.equal(forbiddenReplyRes.status, 403);
+
+  // Owner replies and fetches /api/reports/mine
+  const memberReplyRes = await fetch(
+    `${baseUrl}/api/reports/${encodeURIComponent(createdRep.report.id)}/messages`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberAuth.token}`,
+      },
+      body: JSON.stringify({ body: 'Parfait, ça marche maintenant !' }),
+    }
+  );
+  assert.equal(memberReplyRes.status, 200);
+
+  const myReportsRes = await fetch(`${baseUrl}/api/reports/mine`, {
+    headers: { Authorization: `Bearer ${memberAuth.token}` },
+  });
+  assert.equal(myReportsRes.status, 200);
+  const myReports = (await myReportsRes.json()) as {
+    reports: Array<{ id: string; messages: Array<{ authorRole: string; body: string }> }>;
+  };
+  const foundTicket = myReports.reports.find((r) => r.id === createdRep.report.id);
+  assert.ok(foundTicket);
+  assert.equal(foundTicket.messages.length, 3);
+
+  // 2. Individual notification deletion with strict ownership
+  const otherUserNotif = createNotification({
+    userId: adminAuth.user.id,
+    kind: 'admin_announcement',
+    title: 'Admin private notif',
+    message: 'Do not delete',
+    link: '/',
+  });
+  assert.ok(otherUserNotif);
+  const memberNotifsRes = await fetch(`${baseUrl}/api/notifications`, {
+    headers: { Authorization: `Bearer ${memberAuth.token}` },
+  });
+  const memberNotifs = (await memberNotifsRes.json()) as {
+    notifications: Array<{ id: string; link: string }>;
+  };
+  const replyNotif = memberNotifs.notifications.find((n) => n.link === '/demandes?tab=reports');
+  assert.ok(replyNotif);
+
+  // Member cannot delete admin's notification
+  const badDelRes = await fetch(
+    `${baseUrl}/api/notifications/${encodeURIComponent(otherUserNotif.id)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${memberAuth.token}` },
+    }
+  );
+  assert.equal(badDelRes.status, 404);
+
+  // Member deletes their own reply notification
+  const okDelRes = await fetch(
+    `${baseUrl}/api/notifications/${encodeURIComponent(replyNotif.id)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${memberAuth.token}` },
+    }
+  );
+  assert.equal(okDelRes.status, 200);
+  const afterDel = (await okDelRes.json()) as { notifications: Array<{ id: string }> };
+  assert.equal(
+    afterDel.notifications.some((n) => n.id === replyNotif.id),
+    false
+  );
+
+  // Clean up test report
+  await fetch(`${baseUrl}/api/admin/reports/${encodeURIComponent(createdRep.report.id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${adminAuth.token}` },
+  });
+
+  // 3. Editable Providers Download popup copy persists via PUT /api/admin/ads
+  const adsSaveRes = await fetch(`${baseUrl}/api/admin/ads`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({
+      downloadSmartlink: {
+        enabled: true,
+        url: 'https://ads.example.com/smartlink',
+        audience: 'all',
+        triggerMode: 'per_item',
+        cooldownMinutes: 15,
+        noticeTitle: 'Alerte Téléchargement Custom',
+        noticeMessage: 'Cliquez 1/2 pour ouvrir la pub puis 2/2 pour télécharger.',
+        firstClickLabel: 'Ouvrir la pub',
+        secondClickLabel: 'Lancer le téléchargement',
+        openInNewTab: true,
+      },
+    }),
+  });
+  assert.equal(adsSaveRes.status, 200);
+
+  const publicAdsRes = await fetch(`${baseUrl}/api/ads/config`);
+  assert.equal(publicAdsRes.status, 200);
+  const publicAds = (await publicAdsRes.json()) as {
+    downloadSmartlink: {
+      noticeTitle: string;
+      noticeMessage: string;
+      firstClickLabel: string;
+      secondClickLabel: string;
+    };
+  };
+  assert.equal(publicAds.downloadSmartlink.noticeTitle, 'Alerte Téléchargement Custom');
+  assert.equal(
+    publicAds.downloadSmartlink.noticeMessage,
+    'Cliquez 1/2 pour ouvrir la pub puis 2/2 pour télécharger.'
+  );
+  assert.equal(publicAds.downloadSmartlink.firstClickLabel, 'Ouvrir la pub');
+  assert.equal(publicAds.downloadSmartlink.secondClickLabel, 'Lancer le téléchargement');
+});

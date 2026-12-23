@@ -237,6 +237,21 @@ export function markAllNotificationsRead(userId: string): void {
   if (changed) saveNotificationsDb(notificationsDb);
 }
 
+export function deleteUserNotification(userId: string, notificationId: string): boolean {
+  const cleanUserId = String(userId || '').trim();
+  const cleanNotifId = String(notificationId || '').trim();
+  if (!cleanUserId || !cleanNotifId) return false;
+  const before = notificationsDb.notifications.length;
+  notificationsDb.notifications = notificationsDb.notifications.filter(
+    (n) => !(n.userId === cleanUserId && n.id === cleanNotifId)
+  );
+  if (notificationsDb.notifications.length !== before) {
+    saveNotificationsDb(notificationsDb);
+    return true;
+  }
+  return false;
+}
+
 export function clearUserNotifications(userId: string, onlyRead = false): void {
   const before = notificationsDb.notifications.length;
   notificationsDb.notifications = notificationsDb.notifications.filter((n) => {

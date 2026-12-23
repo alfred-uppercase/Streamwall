@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type {
+  BrokenReportMessage,
   BrokenReportRecord,
   BrokenReportStatus,
   ContentRequestRecord,
@@ -56,6 +57,73 @@ function sanitizeCatalogLink(raw: unknown): string | null {
     return val.slice(0, 300);
   }
   return null;
+}
+
+function mapReportMessageRow(row: Record<string, unknown>): BrokenReportMessage {
+  return {
+    id: String(row.id),
+    reportId: String(row.report_id),
+    authorRole: row.author_role === 'admin' ? 'admin' : 'member',
+    authorUserId:
+      typeof row.author_user_id === 'string' && row.author_user_id ? row.author_user_id : null,
+    authorName: String(row.author_name || (row.author_role === 'admin' ? 'Équipe' : 'Membre')),
+    body: String(row.body ?? ''),
+    createdAt: String(row.created_at),
+  };
+}
+
+function loadMessagesMapForReports(reportIds: string[]): Map<string, BrokenReportMessage[]> {
+  const map = new Map<string, BrokenReportMessage[]>();
+  if (reportIds.length === 0) return map;
+  const placeholders = reportIds.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT * FROM broken_report_messages WHERE report_id IN (${placeholders}) ORDER BY created_at ASC, rowid ASC`
+    )
+    .all(...reportIds) as Record<string, unknown>[];
+  for (const row of rows) {
+    const msg = mapReportMessageRow(row);
+    const list = map.get(msg.reportId);
+    if (list) list.push(msg);
+    else map.set(msg.reportId, [msg]);
+  }
+  return map;
+}
+
+function attachMessagesToReport(
+  report: BrokenReportRecord,
+  storedMessages?: BrokenReportMessage[]
+): BrokenReportRecord {
+  const msgs = storedMessages ? [...storedMessages] : [];
+  if (msgs.length === 0) {
+    if (report.comment) {
+      msgs.push({
+        id: `legacy_init_${report.id}`,
+        reportId: report.id,
+        authorRole: 'member',
+        authorUserId: report.userId,
+        authorName: report.username,
+        body: report.comment,
+        createdAt: report.createdAt,
+      });
+    }
+    if (report.adminNote) {
+      msgs.push({
+        id: `legacy_note_${report.id}`,
+        reportId: report.id,
+        authorRole: 'admin',
+        authorUserId: null,
+        authorName: 'Équipe',
+        body: report.adminNote,
+        createdAt: report.updatedAt,
+      });
+    }
+  }
+  return {
+    ...report,
+    messages: msgs,
+    messageCount: msgs.length,
+  };
 }
 
 function mapReportRow(row: Record<string, unknown>): BrokenReportRecord {
@@ -125,7 +193,7 @@ function mapRequestRow(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// BROKEN STREAM / BAD EPISODE REPORTS
+// BROKEN STREAM / BAD EPISODE REPORTS (TICKET THREADS)
 // ─────────────────────────────────────────────────────────────────────────────
 export function createBrokenReport(input: {
   itemType: unknown;
@@ -152,7 +220,7 @@ export function createBrokenReport(input: {
       ? Math.round(input.episode)
       : null;
   const reason = String(input.reason || 'Lien mort').trim().slice(0, 120) || 'Lien mort';
-  const comment = String(input.comment || '').trim().slice(0, 400);
+  const comment = String(input.comment || '').trim().slice(0, 1500);
   const userId = input.userId ? String(input.userId) : null;
   const username = String(input.username || 'Visiteur').trim().slice(0, 60) || 'Visiteur';
 
@@ -176,20 +244,145 @@ export function createBrokenReport(input: {
     now
   );
 
+  let initialMessages: BrokenReportMessage[] = [];
+  if (comment) {
+    const msgId = `rm_${crypto.randomBytes(6).toString('hex')}`;
+    db.prepare(`
+      INSERT INTO broken_report_messages (
+        id, report_id, author_role, author_user_id, author_name, body, created_at
+      ) VALUES (?, ?, 'member', ?, ?, ?, ?)
+    `).run(msgId, id, userId, username, comment, now);
+    initialMessages = [
+      {
+        id: msgId,
+        reportId: id,
+        authorRole: 'member',
+        authorUserId: userId,
+        authorName: username,
+        body: comment,
+        createdAt: now,
+      },
+    ];
+  }
+
   const row = db.prepare('SELECT * FROM broken_reports WHERE id = ?').get(id) as Record<
     string,
     unknown
   >;
-  return mapReportRow(row);
+  return attachMessagesToReport(mapReportRow(row), initialMessages);
+}
+
+export function getBrokenReportById(id: string): BrokenReportRecord | null {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return null;
+  const row = db.prepare('SELECT * FROM broken_reports WHERE id = ?').get(cleanId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+  const mapped = mapReportRow(row);
+  const messagesMap = loadMessagesMapForReports([mapped.id]);
+  return attachMessagesToReport(mapped, messagesMap.get(mapped.id));
 }
 
 export function listBrokenReports(): BrokenReportRecord[] {
   const rows = db
     .prepare(
-      `SELECT * FROM broken_reports ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 300`
+      `SELECT * FROM broken_reports ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, updated_at DESC, created_at DESC LIMIT 300`
     )
     .all() as Record<string, unknown>[];
-  return rows.map(mapReportRow);
+  const reports = rows.map(mapReportRow);
+  const messagesMap = loadMessagesMapForReports(reports.map((r) => r.id));
+  return reports.map((r) => attachMessagesToReport(r, messagesMap.get(r.id)));
+}
+
+export function listUserBrokenReports(userId: string): BrokenReportRecord[] {
+  const cleanUserId = String(userId || '').trim();
+  if (!cleanUserId) return [];
+  const rows = db
+    .prepare(
+      `SELECT * FROM broken_reports WHERE user_id = ? ORDER BY updated_at DESC, created_at DESC LIMIT 100`
+    )
+    .all(cleanUserId) as Record<string, unknown>[];
+  const reports = rows.map(mapReportRow);
+  const messagesMap = loadMessagesMapForReports(reports.map((r) => r.id));
+  return reports.map((r) => attachMessagesToReport(r, messagesMap.get(r.id)));
+}
+
+export function addBrokenReportMessage(input: {
+  reportId: string;
+  authorRole: 'member' | 'admin';
+  authorUserId?: string | null;
+  authorName?: string | null;
+  body: string;
+}): BrokenReportRecord | null {
+  const reportId = String(input.reportId || '').trim();
+  const body = String(input.body || '').trim().slice(0, 1500);
+  if (!reportId || !body) return null;
+
+  const existing = db.prepare('SELECT * FROM broken_reports WHERE id = ?').get(reportId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) return null;
+
+  // Migrate legacy comment/admin_note into message table once before appending the first real reply
+  const existingMsgCountRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM broken_report_messages WHERE report_id = ?')
+    .get(reportId) as { cnt?: number } | undefined;
+  if (Number(existingMsgCountRow?.cnt ?? 0) === 0) {
+    const legacyComment = String(existing.comment ?? '').trim();
+    const legacyAdminNote = String(existing.admin_note ?? '').trim();
+    if (legacyComment) {
+      db.prepare(`
+        INSERT INTO broken_report_messages (
+          id, report_id, author_role, author_user_id, author_name, body, created_at
+        ) VALUES (?, ?, 'member', ?, ?, ?, ?)
+      `).run(
+        `rm_${crypto.randomBytes(6).toString('hex')}`,
+        reportId,
+        typeof existing.user_id === 'string' && existing.user_id ? existing.user_id : null,
+        String(existing.username || 'Membre').slice(0, 60),
+        legacyComment,
+        String(existing.created_at)
+      );
+    }
+    if (legacyAdminNote) {
+      db.prepare(`
+        INSERT INTO broken_report_messages (
+          id, report_id, author_role, author_user_id, author_name, body, created_at
+        ) VALUES (?, ?, 'admin', NULL, 'Équipe', ?, ?)
+      `).run(
+        `rm_${crypto.randomBytes(6).toString('hex')}`,
+        reportId,
+        legacyAdminNote,
+        String(existing.updated_at || existing.created_at)
+      );
+    }
+  }
+
+  const now = new Date().toISOString();
+  const msgId = `rm_${crypto.randomBytes(6).toString('hex')}`;
+  const authorRole = input.authorRole === 'admin' ? 'admin' : 'member';
+  const authorUserId = input.authorUserId ? String(input.authorUserId) : null;
+  const authorName =
+    String(input.authorName || (authorRole === 'admin' ? 'Équipe' : 'Membre'))
+      .trim()
+      .slice(0, 60) || (authorRole === 'admin' ? 'Équipe' : 'Membre');
+
+  db.prepare(`
+    INSERT INTO broken_report_messages (
+      id, report_id, author_role, author_user_id, author_name, body, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(msgId, reportId, authorRole, authorUserId, authorName, body, now);
+
+  if (authorRole === 'admin') {
+    db.prepare(
+      'UPDATE broken_reports SET admin_note = ?, updated_at = ? WHERE id = ?'
+    ).run(body.slice(0, 300), now, reportId);
+  } else {
+    db.prepare('UPDATE broken_reports SET updated_at = ? WHERE id = ?').run(now, reportId);
+  }
+
+  return getBrokenReportById(reportId);
 }
 
 export function updateBrokenReportStatus(
@@ -215,15 +408,14 @@ export function updateBrokenReportStatus(
     'UPDATE broken_reports SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?'
   ).run(nextStatus, nextNote, now, id);
 
-  const updated = db.prepare('SELECT * FROM broken_reports WHERE id = ?').get(id) as Record<
-    string,
-    unknown
-  >;
-  return mapReportRow(updated);
+  return getBrokenReportById(id);
 }
 
 export function deleteBrokenReport(id: string): boolean {
-  const res = db.prepare('DELETE FROM broken_reports WHERE id = ?').run(id);
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return false;
+  db.prepare('DELETE FROM broken_report_messages WHERE report_id = ?').run(cleanId);
+  const res = db.prepare('DELETE FROM broken_reports WHERE id = ?').run(cleanId);
   return Number(res.changes) > 0;
 }
 
