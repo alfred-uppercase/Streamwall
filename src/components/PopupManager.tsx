@@ -319,7 +319,7 @@ export function PopupManager() {
       role="dialog"
       aria-modal="true"
       aria-label={activePopup.mode === 'image' ? activePopup.imageAlt || activePopup.name : activePopup.title || activePopup.name}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
       onClick={() => {
         if (activePopup.closeOnBackdrop) setActivePopup(null);
       }}

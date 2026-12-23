@@ -1026,7 +1026,7 @@ export function AdminUsersTab({
       {/* In-app Modal: Ban User */}
       {banModalUser && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           onClick={() => {
             if (!banMutation.isPending) setBanModalUser(null);
           }}
@@ -1108,7 +1108,7 @@ export function AdminUsersTab({
       {/* In-app Modal: Delete User */}
       {deleteModalUser && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           onClick={() => {
             if (!deleteUserMutation.isPending) setDeleteModalUser(null);
           }}

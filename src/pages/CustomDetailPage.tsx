@@ -794,7 +794,7 @@ export function CustomDetailPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Signaler un problème de lecture"
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setReportModalOpen(false)}
         >
           <div
@@ -893,7 +893,7 @@ export function CustomDetailPage() {
           aria-modal="true"
           aria-labelledby="guest-custom-report-alert-title"
           aria-describedby="guest-custom-report-alert-desc"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setGuestAuthAlertOpen(false)}
         >
           <div
@@ -941,7 +941,7 @@ export function CustomDetailPage() {
           aria-modal="true"
           aria-labelledby="custom-locked-dl-title"
           aria-describedby="custom-locked-dl-desc"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setLockedDownloadPrompt(null)}
         >
           <div

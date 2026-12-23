@@ -10847,6 +10847,107 @@ export async function createApiApp(): Promise<express.Express> {
     res.redirect(302, `/api/public/watch/${candidate}${search}`);
   });
 
+  const escapeXml = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const resolveSeoOrigin = (req: express.Request): string => {
+    const envUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (/^https?:\/\/[a-z0-9.:-]+$/i.test(envUrl)) {
+      return envUrl;
+    }
+    const rawHost = String(req.get('x-forwarded-host') || req.get('host') || '')
+      .split(',')[0]
+      .trim();
+    const safeHost = /^[a-z0-9.:-]+$/i.test(rawHost) ? rawHost : '';
+    const rawProto = String(req.get('x-forwarded-proto') || req.protocol || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const safeProto = rawProto === 'http' ? 'http' : 'https';
+    return safeHost ? `${safeProto}://${safeHost}` : 'http://localhost:3000';
+  };
+
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolveSeoOrigin(req);
+    const lines = [
+      'User-agent: *',
+      'Allow: /',
+      'Disallow: /admin',
+      'Disallow: /setup',
+      'Disallow: /profil',
+      'Disallow: /favoris',
+      'Disallow: /auth',
+      'Disallow: /reset-password',
+      'Disallow: /linprotect/',
+      'Disallow: /api/',
+      '',
+      `Sitemap: ${origin}/sitemap.xml`,
+      '',
+    ];
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(lines.join('\n'));
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const origin = resolveSeoOrigin(req);
+    const today = new Date().toISOString().slice(0, 10);
+    const urls: Array<{ path: string; changefreq: string; priority: string; lastmod?: string }> = [
+      { path: '/', changefreq: 'daily', priority: '1.0', lastmod: today },
+      { path: '/catalogue', changefreq: 'daily', priority: '0.9', lastmod: today },
+      { path: '/tv', changefreq: 'daily', priority: '0.8', lastmod: today },
+      { path: '/suggestion', changefreq: 'weekly', priority: '0.7', lastmod: today },
+      { path: '/demandes', changefreq: 'weekly', priority: '0.6', lastmod: today },
+      { path: '/abonnement', changefreq: 'monthly', priority: '0.6', lastmod: today },
+      { path: '/confidentialite', changefreq: 'yearly', priority: '0.3', lastmod: today },
+    ];
+    try {
+      if (isPinoyModuleActive()) {
+        urls.splice(2, 0, { path: '/pinoy', changefreq: 'daily', priority: '0.8', lastmod: today });
+      }
+      const customMods = listCustomModules(false);
+      for (const mod of customMods) {
+        const slug = String(mod.slug || '').trim();
+        if (slug && /^[a-z0-9-]+$/i.test(slug)) {
+          urls.push({
+            path: `/c/${encodeURIComponent(slug)}`,
+            changefreq: 'daily',
+            priority: '0.8',
+            lastmod: today,
+          });
+        }
+      }
+    } catch {
+      // Keep static core routes if module stores are unavailable.
+    }
+
+    const body = urls
+      .map((u) => {
+        const loc = escapeXml(`${origin}${u.path}`);
+        return [
+          '  <url>',
+          `    <loc>${loc}</loc>`,
+          u.lastmod ? `    <lastmod>${escapeXml(u.lastmod)}</lastmod>` : '',
+          `    <changefreq>${u.changefreq}</changefreq>`,
+          `    <priority>${u.priority}</priority>`,
+          '  </url>',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      })
+      .join('\n');
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`;
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(xml);
+  });
+
   return app;
 }
 

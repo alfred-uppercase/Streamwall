@@ -81,6 +81,9 @@ const SetupPage = lazy(() =>
 const TvPage = lazy(() =>
   import('./pages/TvPage').then((m) => ({ default: m.TvPage }))
 );
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -242,7 +245,7 @@ function AppShell() {
                 </RequireAdmin>
               }
             />
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </Suspense>
       </div>

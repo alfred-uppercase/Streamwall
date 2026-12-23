@@ -944,7 +944,7 @@ export function AdminPopupsTab() {
           role="dialog"
           aria-modal="true"
           aria-label="Aperçu du popup"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           onClick={() => {
             if (draft.closeOnBackdrop) setPreviewOpen(false);
           }}

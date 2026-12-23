@@ -196,7 +196,7 @@ function ProviderDownloadPopupModal({
       aria-modal="true"
       aria-labelledby="provider-dl-popup-title"
       aria-describedby="provider-dl-popup-desc"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={onClose}
     >
       <div
@@ -1724,7 +1724,7 @@ export function DetailPage() {
             role="dialog"
             aria-modal="true"
             aria-label={`Bande-annonce de ${item.titre}`}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-xs"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
             onClick={() => setModal(null)}
           >
             <div className="w-full max-w-4xl space-y-3" onClick={(e) => e.stopPropagation()}>
@@ -1773,7 +1773,7 @@ export function DetailPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Signaler un problème de lecture"
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setReportModalOpen(false)}
         >
           <div
@@ -1899,7 +1899,7 @@ export function DetailPage() {
           aria-modal="true"
           aria-labelledby="guest-report-alert-title"
           aria-describedby="guest-report-alert-desc"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setGuestAuthAlertOpen(false)}
         >
           <div
@@ -1945,7 +1945,7 @@ export function DetailPage() {
           aria-modal="true"
           aria-labelledby="locked-download-dialog-title"
           aria-describedby="locked-download-dialog-desc"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setLockedDownloadPrompt(null)}
         >
           <div
@@ -2034,7 +2034,7 @@ export function DetailPage() {
               role="dialog"
               aria-modal="true"
               aria-labelledby="episode-download-dialog-title"
-              className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+              className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
               onClick={() => setEpisodeDownloadModal(null)}
             >
               <div

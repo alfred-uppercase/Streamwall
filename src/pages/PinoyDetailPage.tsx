@@ -810,7 +810,7 @@ export function PinoyDetailPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Signaler un problème de lecture"
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setReportModalOpen(false)}
         >
           <div
@@ -909,7 +909,7 @@ export function PinoyDetailPage() {
           aria-modal="true"
           aria-labelledby="guest-pinoy-report-alert-title"
           aria-describedby="guest-pinoy-report-alert-desc"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setGuestAuthAlertOpen(false)}
         >
           <div
@@ -957,7 +957,7 @@ export function PinoyDetailPage() {
           aria-modal="true"
           aria-labelledby="pinoy-locked-dl-title"
           aria-describedby="pinoy-locked-dl-desc"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
           onClick={() => setLockedDownloadPrompt(null)}
         >
           <div

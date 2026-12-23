@@ -270,7 +270,7 @@ export function AdminPage() {
   const logoFileInputRef = useRef<HTMLInputElement>(null);
 
   const rawTab = searchParams.get('tab') as AdminTab | null;
-  const tab: AdminTab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : 'users';
+  const tab: AdminTab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : 'plays';
 
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
@@ -971,7 +971,7 @@ export function AdminPage() {
       {/* Mobile Drawer */}
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-50 flex bg-black/75 backdrop-blur-xs lg:hidden"
+          className="fixed inset-0 z-50 flex bg-black/55 lg:hidden"
           role="dialog"
           aria-modal="true"
           aria-label="Menus d'administration"
@@ -1222,7 +1222,7 @@ export function AdminPage() {
 
           {showOnlineNowModal && (
             <div
-              className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
               role="dialog"
               aria-modal="true"
               aria-label="Utilisateurs et visiteurs en ligne maintenant"

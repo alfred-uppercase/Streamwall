@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Download, PlusSquare, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Download, PlusSquare, RefreshCw, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import { useSiteConfig } from '../lib/siteConfig';
 
@@ -61,7 +61,7 @@ export function PWAInstallButton({
 
         {showIOSGuide && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
             onClick={() => setShowIOSGuide(false)}
           >
             <div
@@ -131,16 +131,58 @@ export function PWAInstallButton({
 
 export function OfflineIndicator() {
   const isOnline = useOnlineStatus();
+  const [dismissed, setDismissed] = useState(false);
 
-  if (isOnline) return null;
+  useEffect(() => {
+    if (isOnline) {
+      setDismissed(false);
+    }
+  }, [isOnline]);
+
+  if (isOnline || dismissed) return null;
 
   return (
     <div
-      role="status"
-      className="fixed bottom-24 left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-card/95 px-3 py-2 text-xs font-medium text-amber-300 shadow-xl backdrop-blur md:bottom-4"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="offline-dialog-title"
+      aria-describedby="offline-dialog-desc"
     >
-      <WifiOff className="size-3.5 shrink-0 text-amber-400" />
-      <span>Mode hors ligne — Données en cache</span>
+      <div className="w-full max-w-md rounded-2xl border border-amber-500/35 bg-card p-6 text-center shadow-2xl">
+        <div className="mx-auto mb-4 grid size-14 place-items-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
+          <WifiOff className="size-7" />
+        </div>
+        <h2
+          id="offline-dialog-title"
+          className="font-display text-xl font-bold text-foreground"
+        >
+          Connexion internet interrompue
+        </h2>
+        <p
+          id="offline-dialog-desc"
+          className="mt-2 text-sm leading-relaxed text-muted-foreground"
+        >
+          Impossible de joindre le serveur pour le moment. Vérifiez votre réseau Wi-Fi ou vos données mobiles puis réessayez.
+        </p>
+        <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            <RefreshCw className="size-4" />
+            <span>Réessayer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDismissed(true)}
+            className="inline-flex items-center justify-center rounded-lg border border-border bg-background px-5 py-2.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            Continuer hors ligne
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

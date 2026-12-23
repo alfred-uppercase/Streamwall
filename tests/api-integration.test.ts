@@ -6068,3 +6068,30 @@ test('Embed watch proxy rewrites /tvspro/ next-episode links and redirects ifram
   }
 });
 
+test('SEO: /robots.txt, /sitemap.xml, and social preview image are served cleanly', async () => {
+  const robotsRes = await fetch(`${baseUrl}/robots.txt`);
+  assert.equal(robotsRes.status, 200);
+  assert.ok((robotsRes.headers.get('content-type') || '').includes('text/plain'));
+  const robotsText = await robotsRes.text();
+  assert.ok(robotsText.includes('User-agent: *'));
+  assert.ok(robotsText.includes('Disallow: /admin'));
+  assert.ok(robotsText.includes('Disallow: /api/'));
+  assert.ok(robotsText.includes('Sitemap: '));
+  assert.ok(robotsText.includes('/sitemap.xml'));
+
+  const sitemapRes = await fetch(`${baseUrl}/sitemap.xml`);
+  assert.equal(sitemapRes.status, 200);
+  assert.ok((sitemapRes.headers.get('content-type') || '').includes('application/xml'));
+  const sitemapXml = await sitemapRes.text();
+  assert.ok(sitemapXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(sitemapXml.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'));
+  assert.ok(sitemapXml.includes('<loc>'));
+  assert.ok(sitemapXml.includes('/catalogue</loc>'));
+  assert.ok(!sitemapXml.includes('/admin</loc>'));
+  assert.ok(!sitemapXml.includes('/profil</loc>'));
+
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+  assert.ok(fsMod.existsSync(pathMod.join(process.cwd(), 'public', 'og-image.jpg')));
+});
+

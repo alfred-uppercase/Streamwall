@@ -1110,7 +1110,7 @@ export function ProfilePage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="avatar-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           onClick={() => {
             if (!savingProfile) setAvatarModalOpen(false);
           }}
@@ -1220,7 +1220,7 @@ export function ProfilePage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="email-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           onClick={() => {
             if (!savingEmail) setEmailModalOpen(false);
           }}
@@ -1371,7 +1371,7 @@ export function ProfilePage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="password-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           onClick={() => {
             if (!savingPassword) setPasswordModalOpen(false);
           }}
@@ -1528,7 +1528,7 @@ export function ProfilePage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-account-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           onClick={() => {
             if (!deletingAccount) setDeleteModalOpen(false);
           }}

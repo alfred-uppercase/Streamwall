@@ -974,7 +974,7 @@ export function RequestsPage({ embedded = false }: { embedded?: boolean } = {}) 
           aria-modal="true"
           aria-labelledby="guest-requests-alert-title"
           aria-describedby="guest-requests-alert-desc"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           onClick={() => setGuestAuthAlertOpen(false)}
         >
           <div
