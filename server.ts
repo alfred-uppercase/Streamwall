@@ -17,6 +17,7 @@ import {
   getContentDetailPath,
   isFullUrlTemplate,
   matchesTemplate,
+  rewriteEmbedNavigationUrls,
   stripOriginFromTemplate,
 } from './src/shared/types.ts';
 import type {
@@ -5650,6 +5651,30 @@ export async function createApiApp(): Promise<express.Express> {
         return;
       }
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      const isJs = /javascript|ecmascript/i.test(contentType) || /\.m?js(\?|$)/i.test(assetPath);
+      const isCss = /text\/css/i.test(contentType) || /\.css(\?|$)/i.test(assetPath);
+      if (isJs || isCss) {
+        let text = await upstream.text();
+        if (isJs) {
+          const t = await getPlayerTemplates();
+          const allTemplates = [
+            t.player_guest_film,
+            t.player_guest_serie,
+            t.player_member_film,
+            t.player_member_serie,
+            ...getAllPlanTemplates(),
+          ];
+          text = rewriteEmbedNavigationUrls(text, allTemplates, embedProvider);
+        } else {
+          text = text.replace(/url\(\s*\/assets\//gi, 'url(/api/embed-assets/');
+        }
+        res
+          .status(200)
+          .setHeader('content-type', contentType)
+          .setHeader('cache-control', 'private, no-cache')
+          .send(text);
+        return;
+      }
       const buf = Buffer.from(await upstream.arrayBuffer());
       res
         .status(200)
@@ -5662,10 +5687,17 @@ export async function createApiApp(): Promise<express.Express> {
   });
 
   app.get('/api/public/watch/*', async (req, res) => {
-    const splat = String((req.params as Record<string, string>)[0] ?? '').replace(/^\/+/, '');
+    const splat = String((req.params as Record<string, string>)[0] ?? '').replace(/^\/+|\/+$/g, '');
     const t = await getPlayerTemplates();
     const embedProvider = await getEmbedProvider();
     const planTemplates = getAllPlanTemplates();
+    const allTemplates = [
+      t.player_guest_film,
+      t.player_guest_serie,
+      t.player_member_film,
+      t.player_member_serie,
+      ...planTemplates,
+    ];
     const isGuestPath =
       matchesTemplate(t.player_guest_film, splat, embedProvider) ||
       matchesTemplate(t.player_guest_serie, splat, embedProvider);
@@ -5690,9 +5722,7 @@ export async function createApiApp(): Promise<express.Express> {
       if (!upstream.ok) throw new Error(`HTTP ${upstream.status}`);
       let html = await upstream.text();
       // Do NOT inject <base href> so relative fetch('/player/proxy/...'), fetch('/report.php'), and fetch('/api/loader.php') hit our same-origin proxy cleanly without CORS errors!
-      html = html.replace(/(["'])\/assets\//g, '$1/api/embed-assets/');
-      html = html.replace(/url\(\s*\/assets\//gi, 'url(/api/embed-assets/');
-      html = html.replace(/(["'])\/(tvs|film|movie|tv)\//g, '$1/api/public/watch/$2/');
+      html = rewriteEmbedNavigationUrls(html, allTemplates, embedProvider);
       res
         .status(200)
         .setHeader('content-type', 'text/html; charset=utf-8')
@@ -10754,6 +10784,68 @@ export async function createApiApp(): Promise<express.Express> {
       }
     }
   );
+
+  // Guard: if an embedded player navigates to a root-relative player route (e.g. /tvspro/564/1/2)
+  // via dynamic JS instead of a rewritten link, redirect it back into /api/public/watch/
+  // rather than letting the SPA catch-all load the StreamWall app inside the player iframe.
+  const SPA_ROUTE_PREFIXES = new Set([
+    'film',
+    'serie',
+    'anime',
+    'pinoy',
+    'tv',
+    'c',
+    'catalogue',
+    'profil',
+    'auth',
+    'admin',
+    'setup',
+    'demandes',
+    'communaute',
+    'offres',
+    'tarifs',
+    'confidentialite',
+  ]);
+  app.use(async (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      next();
+      return;
+    }
+    if (req.path.startsWith('/api/') || req.path.startsWith('/assets/')) {
+      next();
+      return;
+    }
+    const referer = String(req.headers.referer ?? '');
+    const fetchDest = String(req.headers['sec-fetch-dest'] ?? '').toLowerCase();
+    const candidate = req.path.replace(/^\/+|\/+$/g, '');
+    if (!candidate || candidate.includes('..') || !/^[a-z0-9_./-]+$/i.test(candidate)) {
+      next();
+      return;
+    }
+    const firstSeg = candidate.split('/')[0]?.toLowerCase() ?? '';
+    const isSpaOverlap = SPA_ROUTE_PREFIXES.has(firstSeg);
+    const fromWatchReferer = referer.includes('/api/public/watch/');
+    if (!fromWatchReferer && (isSpaOverlap || fetchDest !== 'iframe')) {
+      next();
+      return;
+    }
+    const t = await getPlayerTemplates();
+    const embedProvider = await getEmbedProvider();
+    const allTemplates = [
+      t.player_guest_film,
+      t.player_guest_serie,
+      t.player_member_film,
+      t.player_member_serie,
+      ...getAllPlanTemplates(),
+    ];
+    if (!allTemplates.some((tpl) => matchesTemplate(tpl, candidate, embedProvider))) {
+      next();
+      return;
+    }
+    const qIdx = req.originalUrl.indexOf('?');
+    const search = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+    res.redirect(302, `/api/public/watch/${candidate}${search}`);
+  });
 
   return app;
 }

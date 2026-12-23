@@ -2696,3 +2696,45 @@ test('requestsStore manages broken report ticket conversations and cascades dele
   assert.equal(deleteBrokenReport(ticket.id), true);
   assert.equal(getBrokenReportById(ticket.id), null);
 });
+
+test('rewriteEmbedNavigationUrls rewrites tvspro, custom template prefixes, backticks, JSON escapes, and absolute embed URLs idempotently', async () => {
+  const { extractWatchPathPrefixes, rewriteEmbedNavigationUrls } = await import(
+    '../src/shared/types.ts'
+  );
+
+  const templates = ['/film/{id}', '/tvspro/{id}/{s}/{e}', '/vipplay/{id}/{s}/{e}'];
+  const origin = 'https://api.streamwall.cc';
+  const prefixes = extractWatchPathPrefixes(templates, origin);
+  assert.ok(prefixes.indexOf('tvspro') < prefixes.indexOf('tvs'));
+  assert.ok(prefixes.includes('vipplay'));
+
+  const html = [
+    '<a href="/tvspro/564/1/2">Suivant</a>',
+    '<a href=/tvspro/564/1/3>Ep3</a>',
+    "<script>const a = '/tvspro/564/1/4';",
+    'const b = `/tvspro/${id}/${s}/${e}`;',
+    'const c = "https://api.streamwall.cc/tvspro/564/1/5";',
+    'const d = "\\/tvspro\\/564\\/1\\/6";',
+    'const e = "https:\\/\\/api.streamwall.cc\\/tvspro\\/564\\/1\\/7";',
+    'const f = "/vipplay/564/1/8";',
+    'const g = "/api/public/watch/tvspro/564/1/9";',
+    'const h = "/assets/player.js";</script>',
+  ].join('\n');
+
+  const rewritten = rewriteEmbedNavigationUrls(html, templates, origin);
+  assert.ok(rewritten.includes('href="/api/public/watch/tvspro/564/1/2"'));
+  assert.ok(rewritten.includes('href=/api/public/watch/tvspro/564/1/3'));
+  assert.ok(rewritten.includes("'/api/public/watch/tvspro/564/1/4'"));
+  assert.ok(rewritten.includes('`/api/public/watch/tvspro/${id}/${s}/${e}`'));
+  assert.ok(rewritten.includes('"/api/public/watch/tvspro/564/1/5"'));
+  assert.ok(rewritten.includes('"\\/api\\/public\\/watch\\/tvspro\\/564\\/1\\/6"'));
+  assert.ok(rewritten.includes('"\\/api\\/public\\/watch\\/tvspro\\/564\\/1\\/7"'));
+  assert.ok(rewritten.includes('"/api/public/watch/vipplay/564/1/8"'));
+  assert.ok(rewritten.includes('"/api/public/watch/tvspro/564/1/9"'));
+  assert.equal(rewritten.includes('/api/public/watch/api/public/watch/'), false);
+  assert.ok(rewritten.includes('"/api/embed-assets/player.js"'));
+
+  // Idempotent on second pass
+  assert.equal(rewriteEmbedNavigationUrls(rewritten, templates, origin), rewritten);
+});
+

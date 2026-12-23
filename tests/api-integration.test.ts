@@ -5972,3 +5972,99 @@ test('Broken report tickets, individual notification delete, and editable Provid
   assert.equal(publicAds.downloadSmartlink.firstClickLabel, 'Ouvrir la pub');
   assert.equal(publicAds.downloadSmartlink.secondClickLabel, 'Lancer le téléchargement');
 });
+
+test('Embed watch proxy rewrites /tvspro/ next-episode links and redirects iframe-escaped /tvspro/ navigations', async () => {
+  const { resetRateLimitsForTest } = await import('../src/server/security.ts');
+  resetRateLimitsForTest();
+
+  const adminLogin = await fetch(`${baseUrl}/api/auth/demo-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'admin' }),
+  });
+  const adminAuth = (await adminLogin.json()) as { token: string };
+
+  // Save a Pro/member player template using /tvspro/{id}/{s}/{e}
+  const settingsRes = await fetch(`${baseUrl}/api/admin/settings/players`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminAuth.token}`,
+    },
+    body: JSON.stringify({
+      player_guest_film: '/film/{id}',
+      player_guest_serie: '/tvs/{id}/{s}/{e}',
+      player_member_film: '/film/{id}',
+      player_member_serie: '/tvspro/{id}/{s}/{e}',
+    }),
+  });
+  assert.equal(settingsRes.status, 200);
+
+  // Get current embedProvider origin so our fetch mock matches it cleanly
+  const currentAdmin = (await (
+    await fetch(`${baseUrl}/api/admin/settings`, {
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    })
+  ).json()) as { embedProvider: string };
+  const origin = currentAdmin.embedProvider.replace(/\/+$/, '');
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (target === `${origin}/tvspro/564/1/1`) {
+      return new Response(
+        `<!doctype html><html><body><a href="/tvspro/564/1/2">Next</a><script src="/assets/p.js"></script><script>const u = "${origin}/tvspro/564/1/3";</script></body></html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      );
+    }
+    if (target === `${origin}/assets/p.js`) {
+      return new Response('window.nextEp = "/tvspro/564/1/2";', {
+        status: 200,
+        headers: { 'Content-Type': 'application/javascript' },
+      });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    // 1. Proxied HTML rewrites both root-relative and absolute /tvspro/ links
+    const watchRes = await realFetch(`${baseUrl}/api/public/watch/tvspro/564/1/1`);
+    assert.equal(watchRes.status, 200);
+    const watchHtml = await watchRes.text();
+    assert.ok(watchHtml.includes('href="/api/public/watch/tvspro/564/1/2"'));
+    assert.ok(watchHtml.includes('"/api/public/watch/tvspro/564/1/3"'));
+    assert.ok(watchHtml.includes('src="/api/embed-assets/p.js"'));
+
+    // 2. Proxied JS asset rewrites /tvspro/ links too
+    const jsRes = await realFetch(`${baseUrl}/api/embed-assets/p.js`);
+    assert.equal(jsRes.status, 200);
+    const jsText = await jsRes.text();
+    assert.ok(jsText.includes('"/api/public/watch/tvspro/564/1/2"'));
+
+    // 3. Direct /tvspro/564/1/2 from an iframe redirects into /api/public/watch/tvspro/564/1/2
+    const redirectRes = await realFetch(`${baseUrl}/tvspro/564/1/2?autoplay=1`, {
+      redirect: 'manual',
+      headers: {
+        'Sec-Fetch-Dest': 'iframe',
+        Referer: `${baseUrl}/api/public/watch/tvspro/564/1/1`,
+      },
+    });
+    assert.equal(redirectRes.status, 302);
+    assert.equal(
+      redirectRes.headers.get('location'),
+      '/api/public/watch/tvspro/564/1/2?autoplay=1'
+    );
+
+    // 4. SPA route /film/564 inside an iframe (without watch referer) is NOT redirected
+    const spaRes = await realFetch(`${baseUrl}/film/564`, {
+      redirect: 'manual',
+      headers: { 'Sec-Fetch-Dest': 'iframe' },
+    });
+    assert.notEqual(spaRes.status, 302);
+  } finally {
+    globalThis.fetch = realFetch;
+    restoreSeededDbForTest();
+  }
+});
+

@@ -825,6 +825,106 @@ export function matchesTemplate(template: string, pathStr: string, embedOrigin?:
   return new RegExp(`^${pattern}$`).test(pathStr);
 }
 
+const DEFAULT_WATCH_PREFIXES = [
+  'tvs',
+  'tvspro',
+  'film',
+  'filmpro',
+  'filmspro',
+  'movie',
+  'moviepro',
+  'tv',
+  'serie',
+  'series',
+  'anime',
+  'embed',
+];
+
+const RESERVED_WATCH_PREFIXES = new Set([
+  'api',
+  'assets',
+  'static',
+  'public',
+  'uploads',
+  'images',
+  'img',
+  'js',
+  'css',
+]);
+
+export function extractWatchPathPrefixes(
+  templates: string[],
+  embedOrigin?: string
+): string[] {
+  const prefixes = new Set<string>(DEFAULT_WATCH_PREFIXES);
+  for (const tpl of templates) {
+    if (!tpl || typeof tpl !== 'string') continue;
+    const normalized = stripOriginFromTemplate(tpl, embedOrigin);
+    if (!normalized || isFullUrlTemplate(normalized)) continue;
+    const firstSeg = normalized.replace(/^\/+/, '').split(/[/?#]/)[0] ?? '';
+    if (
+      firstSeg &&
+      /^[a-z0-9][a-z0-9_-]{0,40}$/i.test(firstSeg) &&
+      !RESERVED_WATCH_PREFIXES.has(firstSeg.toLowerCase())
+    ) {
+      prefixes.add(firstSeg.toLowerCase());
+    }
+  }
+  // Sort longest first so e.g. "tvspro" matches before "tvs"
+  return [...prefixes].sort((a, b) => b.length - a.length);
+}
+
+export function rewriteEmbedNavigationUrls(
+  content: string,
+  templates: string[],
+  embedOrigin?: string
+): string {
+  if (!content) return content;
+  let out = content;
+  out = out.replace(/(["'`])\/assets\//g, '$1/api/embed-assets/');
+  out = out.replace(/url\(\s*\/assets\//gi, 'url(/api/embed-assets/');
+
+  const prefixes = extractWatchPathPrefixes(templates, embedOrigin);
+  if (prefixes.length === 0) return out;
+  const escapedPrefixes = prefixes
+    .map((p) => p.replace(/[.*+?^$()|[\]\\]/g, '\\$&'))
+    .join('|');
+
+  // Rewrite absolute URLs pointing to the embed origin (e.g. https://api.streamwall.cc/tvspro/564/1/2)
+  const cleanOrigin = (embedOrigin ?? '').trim().replace(/\/+$/, '');
+  if (cleanOrigin) {
+    const escapedOrigin = cleanOrigin.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+    const escapedJsonOrigin = cleanOrigin
+      .replace(/[.*+?^$()|[\]\\]/g, '\\$&')
+      .replace(/\//g, '\\\\\\/');
+    out = out.replace(
+      new RegExp(`(["'\`])${escapedOrigin}\\/(${escapedPrefixes})\\/`, 'gi'),
+      '$1/api/public/watch/$2/'
+    );
+    out = out.replace(
+      new RegExp(`(["'\`])${escapedJsonOrigin}\\\\\\/(${escapedPrefixes})\\\\\\/`, 'gi'),
+      '$1\\/api\\/public\\/watch\\/$2\\/'
+    );
+  }
+
+  // Rewrite root-relative links in HTML/JS strings and template literals: "/tvspro/...", '/tvspro/...', `/tvspro/...`
+  out = out.replace(
+    new RegExp(`(["'\`])\\/(${escapedPrefixes})\\/`, 'gi'),
+    '$1/api/public/watch/$2/'
+  );
+  // Rewrite JSON-escaped root-relative links: "\/tvspro\/..."
+  out = out.replace(
+    new RegExp(`(["'\`])\\\\\\/(${escapedPrefixes})\\\\\\/`, 'gi'),
+    '$1\\/api\\/public\\/watch\\/$2\\/'
+  );
+  // Rewrite unquoted HTML attributes: href=/tvspro/564/1/2
+  out = out.replace(
+    new RegExp(`\\b(href|action|src)=\\/(${escapedPrefixes})\\/`, 'gi'),
+    '$1=/api/public/watch/$2/'
+  );
+  return out;
+}
+
 export const TYPE_LABELS: Record<ItemType, string> = {
   film: 'Film',
   serie: 'Série',
