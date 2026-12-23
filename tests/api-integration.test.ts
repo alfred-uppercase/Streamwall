@@ -6095,3 +6095,75 @@ test('SEO: /robots.txt, /sitemap.xml, and social preview image are served cleanl
   assert.ok(fsMod.existsSync(pathMod.join(process.cwd(), 'public', 'og-image.jpg')));
 });
 
+test('Player proxy forwards /player/proxy/sx/sx.php cleanly with no-store and form-urlencoded support', async () => {
+  const { resetRateLimitsForTest } = await import('../src/server/security.ts');
+  resetRateLimitsForTest();
+
+  const adminLogin = await fetch(`${baseUrl}/api/auth/demo-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'admin' }),
+  });
+  const adminAuth = (await adminLogin.json()) as { token: string };
+  const currentAdmin = (await (
+    await fetch(`${baseUrl}/api/admin/settings`, {
+      headers: { Authorization: `Bearer ${adminAuth.token}` },
+    })
+  ).json()) as { embedProvider: string };
+  const origin = currentAdmin.embedProvider.replace(/\/+$/, '');
+
+  const realFetch = globalThis.fetch;
+  let capturedUrl = '';
+  let capturedBody: string | undefined;
+  let capturedSignal: AbortSignal | null | undefined;
+  let capturedAccept: string | undefined;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (target.startsWith(`${origin}/player/proxy/sx/sx.php`)) {
+      capturedUrl = target;
+      capturedSignal = init?.signal;
+      capturedAccept = new Headers(init?.headers).get('accept') ?? undefined;
+      return new Response(JSON.stringify({ ok: true, stream: 'https://cdn.example/master.m3u8' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      });
+    }
+    if (target === `${origin}/api/loader.php`) {
+      capturedBody = typeof init?.body === 'string' ? init.body : undefined;
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const qs =
+      'url=https%3A%2F%2Ftrakx.lol%2Fvoe1%2FnewPlayer.php%3Fid%3D54296268-db91-45b4-8123-a1f9b0b55dab&tmdb=24562&type=movie';
+    const res = await realFetch(`${baseUrl}/player/proxy/sx/sx.php?${qs}`, {
+      headers: { Accept: 'application/json' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(capturedUrl, `${origin}/player/proxy/sx/sx.php?${qs}`);
+    assert.equal(capturedAccept, 'application/json');
+    assert.ok(capturedSignal instanceof AbortSignal);
+    assert.equal(capturedSignal.aborted, false);
+    const json = (await res.json()) as { ok: boolean; stream: string };
+    assert.equal(json.ok, true);
+
+    const formRes = await realFetch(`${baseUrl}/api/loader.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'id=24562&type=movie',
+    });
+    assert.equal(formRes.status, 200);
+    assert.equal(capturedBody, 'id=24562&type=movie');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+

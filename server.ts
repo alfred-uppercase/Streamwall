@@ -5476,24 +5476,122 @@ export async function createApiApp(): Promise<express.Express> {
         }
       }
     }
-    const targetUrl = `${upstreamBase}${req.originalUrl}`;
+
+    const cleanBase = String(upstreamBase || '').trim().replace(/\/+$/, '');
+    const rawRel = String(req.originalUrl || '');
+    if (!cleanBase || !rawRel.startsWith('/') || rawRel.startsWith('//') || /[\r\n]/.test(rawRel)) {
+      res.status(400).json({ error: 'Invalid player proxy target' });
+      return;
+    }
+
+    let baseUrlObj: URL;
+    let targetUrlObj: URL;
     try {
-      const upstream = await fetch(targetUrl, {
+      baseUrlObj = new URL(cleanBase);
+      targetUrlObj = new URL(rawRel, baseUrlObj);
+      if (targetUrlObj.origin !== baseUrlObj.origin || !/^https?:$/.test(targetUrlObj.protocol)) {
+        res.status(400).json({ error: 'Invalid player proxy target' });
+        return;
+      }
+    } catch {
+      res.status(502).json({ error: 'Upstream player resolver not configured' });
+      return;
+    }
+
+    const isReportEndpoint = req.path === '/report.php' || req.path === '/pinoy_report.php';
+    // Slow resolver proxies (e.g. /player/proxy/sx/sx.php) can take 60s+ to respond.
+    // Keep timeout below httpServer.requestTimeout (120s) and Cloudflare's 100s origin limit.
+    const timeoutMs = isReportEndpoint ? 20_000 : 95_000;
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+    res.on('close', onClientClose);
+
+    try {
+      const contentTypeHeader = req.headers['content-type']
+        ? String(req.headers['content-type'])
+        : undefined;
+      let forwardBody: string | undefined;
+      if (!['GET', 'HEAD'].includes(req.method)) {
+        const isJsonBody = contentTypeHeader?.toLowerCase().includes('application/json');
+        if (isJsonBody) {
+          forwardBody = JSON.stringify(req.body ?? {});
+        } else if (
+          contentTypeHeader?.toLowerCase().includes('application/x-www-form-urlencoded') &&
+          req.body &&
+          typeof req.body === 'object' &&
+          Object.keys(req.body as Record<string, unknown>).length > 0
+        ) {
+          const params = new URLSearchParams();
+          for (const [k, v] of Object.entries(req.body as Record<string, unknown>)) {
+            if (v !== undefined && v !== null) params.append(k, String(v));
+          }
+          forwardBody = params.toString();
+        } else if (!req.readableEnded) {
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          const maxBytes = 1024 * 1024;
+          for await (const chunk of req) {
+            const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += b.length;
+            if (totalBytes > maxBytes) {
+              res.status(413).json({ error: 'Request payload too large' });
+              return;
+            }
+            chunks.push(b);
+          }
+          forwardBody = Buffer.concat(chunks).toString('utf8');
+        } else {
+          forwardBody = JSON.stringify(req.body ?? {});
+        }
+      }
+
+      const upstream = await fetch(targetUrlObj.toString(), {
         method: req.method,
         headers: {
           'user-agent': 'Mozilla/5.0 (Tapenaka StreamWall Proxy)',
-          referer: `${upstreamBase}/`,
-          origin: upstreamBase,
-          ...(req.headers['content-type'] ? { 'content-type': String(req.headers['content-type']) } : {}),
+          referer: `${baseUrlObj.origin}/`,
+          origin: baseUrlObj.origin,
+          ...(req.headers.accept ? { accept: String(req.headers.accept) } : {}),
+          ...(contentTypeHeader ? { 'content-type': contentTypeHeader } : {}),
         },
-        body: ['GET', 'HEAD'].includes(req.method) ? undefined : JSON.stringify(req.body ?? {}),
-        signal: AbortSignal.timeout(14_000),
+        body: forwardBody,
+        signal: controller.signal,
       });
       const contentType = upstream.headers.get('content-type') || 'application/json; charset=utf-8';
       const buf = Buffer.from(await upstream.arrayBuffer());
-      res.status(upstream.status).setHeader('content-type', contentType).send(buf);
-    } catch {
-      res.status(502).json({ error: 'Upstream player resolver unreachable' });
+      if (!res.headersSent) {
+        res
+          .status(upstream.status)
+          .setHeader('content-type', contentType)
+          .setHeader('cache-control', 'no-store')
+          .send(buf);
+      }
+    } catch (err) {
+      if (res.headersSent || (controller.signal.aborted && !timedOut)) {
+        return;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[PlayerProxy] ${req.method} ${req.path} failed (${timedOut ? `timeout after ${timeoutMs}ms` : message})`
+      );
+      if (timedOut) {
+        res.status(504).json({ error: 'Upstream player resolver timed out' });
+      } else {
+        res.status(502).json({ error: 'Upstream player resolver unreachable' });
+      }
+    } finally {
+      clearTimeout(timer);
+      res.off('close', onClientClose);
     }
   });
 
